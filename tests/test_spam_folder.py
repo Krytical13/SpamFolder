@@ -63,11 +63,20 @@ local function widget(kind, name, parent)
   function f:Show() self.shown = true end
   function f:Hide() self.shown = false end
   function f:IsShown() return self.shown end
-  function f:GetWidth() return 140 end
+  function f:GetWidth() return self.w or 140 end
+  function f:GetHeight() return self.h or 140 end
+  function f:SetSize(w, h) self.w, self.h = w, h end
+  function f:SetWidth(w) self.w = w end
+  function f:SetHeight(h) self.h = h end
+  function f:SetResizable(on) self.resizable = on end
+  function f:SetResizeBounds(...) self.bounds = { ... } end
+  function f:StartSizing(corner) self.sizing = corner end
+  function f:StopMovingOrSizing() self.sizing = nil end
+  function f:GetPoint(index) local p = self.points[index] if p then return p.point, p.to, p.at, p.x, p.y end end
   function f:GetCenter() return 500, 500 end
   function f:GetEffectiveScale() return 1 end
   function f:ClearAllPoints() self.points = {} end
-  function f:SetPoint(point, to, at, x, y) self.points[#self.points + 1] = { point = point, to = to, x = x, y = y } end
+  function f:SetPoint(point, to, at, x, y) self.points[#self.points + 1] = { point = point, to = to, at = at, x = x, y = y } end
   function f:CreateTexture() return widget("Texture") end
   function f:CreateFontString() return widget("FontString") end
   function f:SetDesaturated(on) self.grey = on end
@@ -918,6 +927,51 @@ def folder_rows():
     check("the TOC names both", all(("## AddonCompartmentFunc%s: SpamFolder_AddonCompartment%s" % pair) in TOC for pair in (("OnEnter", "Enter"), ("OnLeave", "Leave"))), True)
 
 
+def folder_window():
+    """The folder window: its size, the corner that resizes it, and what is remembered of both."""
+    lua, g = fresh(WITH_TAB)
+    g.chat("CHANNEL", AD, "Seller", 1)
+    g.chat("CHANNEL", AD, "Seller", 2)
+    g.slash("")
+    frame, grip = g.SpamFolderFrame, g.SpamFolderFrameResize
+    check("the window: its usual size, and how far it can be dragged", (frame.w, frame.h, frame.resizable, list(frame.bounds.values())),
+          (880, 440, True, [680, 240, 1800, 1200]))
+    row = lua.eval('CreateFrame("Button")')
+    g.fill(row, g.SpamFolderFrameList.rows[1])
+
+    def at(region):
+        return [(p.point, p.at, p.x) for p in region.points.values()]
+
+    check("columns before the line: from the left edge", (at(row.cells.last), at(row.cells.where), row.cells.where.w), ([("LEFT", "LEFT", 4)], [("LEFT", "LEFT", 226)], 108))
+    check("the line: between them, so it grows with the window", (at(row.cells.text), row.cells.text.w), ([("LEFT", "LEFT", 342), ("RIGHT", "RIGHT", -144)], None))
+    check("columns after the line: from the right edge", (at(row.cells.hidden), at(row.check)), ([("LEFT", "RIGHT", -136)], [("LEFT", "RIGHT", -58)]))
+    check("the headings stand over their columns", (at(g.SpamFolderFrameSort_where), at(g.SpamFolderFrameSort_text), at(g.SpamFolderFrameSort_always)),
+          ([("BOTTOMLEFT", "TOPLEFT", 222)], [("BOTTOMLEFT", "TOPLEFT", 338), ("BOTTOMRIGHT", "TOPRIGHT", -140)], [("BOTTOMLEFT", "TOPRIGHT", -84)]))
+    check("the Options button leaves the corner free", (at(g.SpamFolderFrameOptions), at(grip)), ([("BOTTOMRIGHT", "BOTTOMRIGHT", -24)], [("BOTTOMRIGHT", "BOTTOMRIGHT", -4)]))
+
+    grip.scripts.OnMouseDown(grip)
+    check("the corner drags the size", frame.sizing, "BOTTOMRIGHT")
+    lua.execute('SpamFolderFrame.w, SpamFolderFrame.h = 1203.6, 512.2 SpamFolderFrame.points = { { point = "TOPLEFT", at = "TOPLEFT", x = 40, y = -60 } }')
+    grip.scripts.OnMouseUp(grip)
+    w = g.SpamFolderDB.window
+    check("let go: place and size are kept", (frame.sizing, w.point, w.relative, w.x, w.y, w.width, w.height), (None, "TOPLEFT", "TOPLEFT", 40, -60, 1204, 512))
+    lua.execute('SpamFolderFrame.points = { { point = "TOP", at = "TOP", x = 5, y = -9 } }')
+    frame.scripts.OnDragStop(frame)
+    w = g.SpamFolderDB.window
+    check("moved: the size is kept with the new place", (w.point, w.x, w.width, w.height), ("TOP", 5, 1204, 512))
+
+    saved = ' SpamFolderDB = { welcomed = true, window = { point = "TOPLEFT", relative = "TOPLEFT", x = 40, y = -60, width = %s, height = %s } }'
+    lua, g = fresh(WITH_TAB + saved % (1204, 512))
+    g.slash("")
+    check("opened in a later session: as it was left", (g.SpamFolderFrame.w, g.SpamFolderFrame.h, at(g.SpamFolderFrame)), (1204, 512, [("TOPLEFT", "TOPLEFT", 40)]))
+    lua, g = fresh(WITH_TAB + saved % (9000, 10))
+    g.slash("")
+    check("a kept size out of bounds is brought back in", (g.SpamFolderFrame.w, g.SpamFolderFrame.h), (1800, 240))
+    lua, g = fresh(WITH_TAB + ' SpamFolderDB = { welcomed = true, window = { point = "CENTER", x = 12, y = 34 } }')
+    g.slash("")
+    check("a place kept by an earlier version: the usual size there", (g.SpamFolderFrame.w, g.SpamFolderFrame.h, at(g.SpamFolderFrame)), (880, 440, [("CENTER", "CENTER", 12)]))
+
+
 def introduction():
     """What a player sees the first time, and where ideas and bug reports go."""
     lua, g = fresh(WITH_TAB)
@@ -1059,6 +1113,7 @@ closer_to_the_game()
 own_list()
 folder()
 folder_rows()
+folder_window()
 introduction()
 minimap_and_options()
 if failures:

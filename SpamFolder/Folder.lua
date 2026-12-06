@@ -3,8 +3,9 @@
 local _, NS = ...
 
 local WIDTH, HEIGHT, ROW_HEIGHT = 880, 440, 20
-local LIST_WIDTH = WIDTH - 36 -- between the left edge of the list and its scroll bar
--- The column named "text" takes the room the others leave.
+local MIN_WIDTH, MIN_HEIGHT, MAX_WIDTH, MAX_HEIGHT = 680, 240, 1800, 1200 -- the window can be dragged between these
+-- The columns before the line are placed from the list's left edge and those after it from its right edge.  The line
+-- takes the room between them, so it is the line that grows when the window is made wider.
 local COLUMNS = {
 	{ key = "last", title = "Last hidden", width = 92, descending = true },
 	{ key = "name", title = "Player", width = 130 },
@@ -14,14 +15,23 @@ local COLUMNS = {
 	{ key = "always", title = "Always hide", width = 84, descending = true },
 }
 do
-	local Fixed = 0
-	for _, Column in ipairs(COLUMNS) do Fixed = Fixed + (Column.width or 0) end
-	local X = 0
-	for _, Column in ipairs(COLUMNS) do
-		Column.width = Column.width or (LIST_WIDTH - Fixed)
-		Column.x = X
+	-- left: how far a column starts from the list's left edge; right: how far from its right edge;
+	-- room (the line only): what the columns after it take.
+	local X, Fill = 0, #COLUMNS
+	for Index, Column in ipairs(COLUMNS) do
+		Column.left = X
+		if not Column.width then
+			Fill = Index
+			break
+		end
 		X = X + Column.width
 	end
+	X = 0
+	for Index = #COLUMNS, Fill + 1, -1 do
+		X = X + COLUMNS[Index].width
+		COLUMNS[Index].left, COLUMNS[Index].right = nil, X
+	end
+	COLUMNS[Fill].room = X
 end
 
 local Frame, List, Search, Only, Tally, Empty, Kept
@@ -195,15 +205,23 @@ local function FillRow(Row, Data)
 			if Column.key == "always" then
 				local Check = CreateFrame("CheckButton", nil, Row, "UICheckButtonTemplate")
 				Check:SetSize(22, 22)
-				Check:SetPoint("LEFT", Row, "LEFT", Column.x + 26, 0)
+				Check:SetPoint("LEFT", Row, "RIGHT", 26 - Column.right, 0)
 				Check:SetScript("OnClick", function(self)
 					NS.SetAlways(Row.key, self:GetChecked() and true or false)
 				end)
 				Row.check = Check
 			else
 				local Cell = Row:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
-				Cell:SetPoint("LEFT", Row, "LEFT", Column.x + 4, 0)
-				Cell:SetWidth(Column.width - 8)
+				if Column.right then
+					Cell:SetPoint("LEFT", Row, "RIGHT", 4 - Column.right, 0)
+				else
+					Cell:SetPoint("LEFT", Row, "LEFT", Column.left + 4, 0)
+				end
+				if Column.room then
+					Cell:SetPoint("RIGHT", Row, "RIGHT", -Column.room - 4, 0)
+				else
+					Cell:SetWidth(Column.width - 8)
+				end
 				Cell:SetJustifyH("LEFT")
 				Cell:SetWordWrap(false)
 				Row.cells[Column.key] = Cell
@@ -237,13 +255,29 @@ local function SortBy(Column)
 	Refresh()
 end
 
+-- Where the window is and how large, kept for the next time it is opened.
+local function SavePlace()
+	local Point, _, Relative, X, Y = Frame:GetPoint(1)
+	if not Point then return end
+	NS.Saved().window = {
+		point = Point, relative = Relative, x = X, y = Y,
+		width = math.floor(Frame:GetWidth() + 0.5), height = math.floor(Frame:GetHeight() + 0.5),
+	}
+end
+
 local function Build()
 	Frame = CreateFrame("Frame", "SpamFolderFrame", UIParent, "ButtonFrameTemplate")
 	Frame:Hide()
-	Frame:SetSize(WIDTH, HEIGHT)
 	local Place = NS.Saved().window
+	local Width, Height = WIDTH, HEIGHT
+	if type(Place) == "table" and tonumber(Place.width) and tonumber(Place.height) then
+		Width = math.max(MIN_WIDTH, math.min(MAX_WIDTH, tonumber(Place.width)))
+		Height = math.max(MIN_HEIGHT, math.min(MAX_HEIGHT, tonumber(Place.height)))
+	end
+	Frame:SetSize(Width, Height)
 	local Placed = type(Place) == "table" and type(Place.point) == "string" and tonumber(Place.x) and tonumber(Place.y)
-		and pcall(Frame.SetPoint, Frame, Place.point, UIParent, Place.point, Place.x, Place.y)
+		and pcall(Frame.SetPoint, Frame, Place.point, UIParent, type(Place.relative) == "string" and Place.relative or Place.point,
+			Place.x, Place.y)
 	if not Placed then -- no place saved, or one the game does not take
 		Frame:ClearAllPoints()
 		Frame:SetPoint("CENTER")
@@ -256,9 +290,30 @@ local function Build()
 	Frame:SetScript("OnDragStart", Frame.StartMoving)
 	Frame:SetScript("OnDragStop", function(self)
 		self:StopMovingOrSizing()
-		local Point, _, _, X, Y = self:GetPoint(1)
-		if Point then NS.Saved().window = { point = Point, x = X, y = Y } end
+		SavePlace()
 	end)
+	-- Larger or smaller by its bottom right corner, with the corner piece the game's own resizable windows have.
+	if Frame.SetResizable and Frame.StartSizing then
+		Frame:SetResizable(true)
+		if Frame.SetResizeBounds then Frame:SetResizeBounds(MIN_WIDTH, MIN_HEIGHT, MAX_WIDTH, MAX_HEIGHT) end
+		local Grip = CreateFrame("Button", "SpamFolderFrameResize", Frame)
+		Grip:SetSize(16, 16)
+		Grip:SetPoint("BOTTOMRIGHT", Frame, "BOTTOMRIGHT", -4, 4)
+		Grip:SetNormalTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Up")
+		Grip:SetHighlightTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Highlight")
+		Grip:SetPushedTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Down")
+		Grip:SetScript("OnMouseDown", function() Frame:StartSizing("BOTTOMRIGHT") end)
+		Grip:SetScript("OnMouseUp", function()
+			Frame:StopMovingOrSizing()
+			SavePlace()
+		end)
+		Grip:SetScript("OnEnter", function(self)
+			GameTooltip:SetOwner(self, "ANCHOR_TOP")
+			GameTooltip:SetText("Drag to make the folder larger or smaller")
+			GameTooltip:Show()
+		end)
+		Grip:SetScript("OnLeave", function() GameTooltip:Hide() end)
+	end
 	if ButtonFrameTemplate_HidePortrait then ButtonFrameTemplate_HidePortrait(Frame) end
 	if Frame.SetTitle then
 		Frame:SetTitle("Spam Folder")
@@ -295,8 +350,17 @@ local function Build()
 
 	for _, Column in ipairs(COLUMNS) do
 		local Header = CreateFrame("Button", "SpamFolderFrameSort_" .. Column.key, Frame)
-		Header:SetSize(Column.width, 20)
-		Header:SetPoint("BOTTOMLEFT", List, "TOPLEFT", Column.x, 2)
+		Header:SetHeight(20)
+		if Column.right then
+			Header:SetPoint("BOTTOMLEFT", List, "TOPRIGHT", -Column.right, 2)
+		else
+			Header:SetPoint("BOTTOMLEFT", List, "TOPLEFT", Column.left, 2)
+		end
+		if Column.room then
+			Header:SetPoint("BOTTOMRIGHT", List, "TOPRIGHT", -Column.room, 2)
+		else
+			Header:SetWidth(Column.width)
+		end
 		local Text = Header:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
 		Text:SetPoint("LEFT", Header, "LEFT", 4, 0)
 		Text:SetText(Column.title)
@@ -326,7 +390,7 @@ local function Build()
 	Clear:SetScript("OnClick", NS.EmptyFolder)
 	local Options = CreateFrame("Button", "SpamFolderFrameOptions", Frame, "UIPanelButtonTemplate")
 	Options:SetSize(90, 22)
-	Options:SetPoint("BOTTOMRIGHT", Frame, "BOTTOMRIGHT", -8, 4)
+	Options:SetPoint("BOTTOMRIGHT", Frame, "BOTTOMRIGHT", -24, 4) -- the corner itself is for resizing
 	Options:SetText("Options")
 	Options:SetScript("OnClick", function()
 		Frame:Hide()

@@ -8,6 +8,8 @@
 - The search box and the sorting by line go by the line as it reads. Typing "item" used to match every line that had
   an item link in it, because the hidden code of the link was searched too.
 - A row's tooltip opens beside the pointer, not at the far right end of the row.
+- The folder window can be made larger or smaller by dragging its bottom right corner. The extra width goes to the
+  line, and the size is remembered.
 - Pointing at Spam Folder in the game's list of addons at the minimap shows the same tooltip as the minimap button.
 
 ## 1.3.2
