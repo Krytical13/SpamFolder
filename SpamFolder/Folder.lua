@@ -150,7 +150,8 @@ local function ShowRowTip(Row)
 	if Record.always then
 		Tip:AddLine("You chose to always hide this line of this player.", nil, nil, nil, true)
 	end
-	Tip:AddLine("The name and the links work as in chat: click, or right-click the name.", 0.6, 0.6, 0.6, true)
+	Tip:AddLine("Click: whisper.  Right-click: more for this line.", 0.6, 0.6, 0.6, true)
+	Tip:AddLine("The name and the links work as in chat.", 0.6, 0.6, 0.6, true)
 	Tip:Show()
 end
 
@@ -196,6 +197,43 @@ local function LeaveLink(Row)
 	end
 end
 
+-- A click on a row, outside its name and links: a whisper to the player, as a click on a name in chat starts one.
+local function Whisper(Record)
+	local Name = Record.name
+	local Tell = (ChatFrameUtil and ChatFrameUtil.SendTell) or ChatFrame_SendTell
+	if type(Name) ~= "string" or Name == "" or Name == "?" or not Tell then return end
+	Tell(Name)
+end
+
+-- The right button: what can be done with the line, in a menu of the game's own kind.
+local function RowMenu(Row)
+	local Key, Record = Row.key, Row.record -- the row frame may show another line by the time an entry is chosen
+	if not (MenuUtil and MenuUtil.CreateContextMenu) then return end
+	MenuUtil.CreateContextMenu(Row, function(_, Root)
+		Root:CreateTitle(NS.Short(Record.name))
+		Root:CreateButton("Whisper", function() Whisper(Record) end)
+		Root:CreateButton("Copy the line", function() NS.CopyLine(Record) end)
+		if Record.always then
+			Root:CreateButton("Stop always hiding this line", function() NS.SetAlways(Key, false) end)
+		else
+			Root:CreateButton("Always hide this line", function() NS.SetAlways(Key, true) end)
+		end
+		Root:CreateButton("Take it out of the folder", function()
+			NS.Remove(Key)
+			Refresh()
+		end)
+	end)
+end
+
+local function ClickRow(Row, MouseButton)
+	if not Row.record then return end
+	if MouseButton == "RightButton" then
+		RowMenu(Row)
+	else
+		Whisper(Row.record)
+	end
+end
+
 -- One row of the list.  The game hands out the same row frames again while the list is scrolled.
 local function FillRow(Row, Data)
 	if not Row.cells then
@@ -229,6 +267,8 @@ local function FillRow(Row, Data)
 		end
 		Row:SetScript("OnEnter", ShowRowTip)
 		Row:SetScript("OnLeave", HideTip)
+		Row:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+		Row:SetScript("OnClick", ClickRow)
 		if Row.SetHyperlinksEnabled then
 			Row:SetHyperlinksEnabled(true)
 			Row:SetScript("OnHyperlinkClick", ClickLink)

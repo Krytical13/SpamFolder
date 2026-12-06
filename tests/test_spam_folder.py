@@ -54,6 +54,16 @@ ChatFrameUtil = {
   AddMessageEventFilter = function(event, fn) filters[event] = fn end,
   SetLastActiveWindow = function(box) active_box = box end,
 }
+told, context = {}, nil -- whispers started, and the last menu opened on something
+function ChatFrameUtil.SendTell(name) told[#told + 1] = name end
+MenuUtil = { CreateContextMenu = function(owner, generator)
+  local root = { entries = {} }
+  function root:CreateTitle(text) self.entries[#self.entries + 1] = { kind = "title", text = text } end
+  function root:CreateButton(text, click) self.entries[#self.entries + 1] = { kind = "button", text = text, click = click } end
+  function root:CreateDivider() self.entries[#self.entries + 1] = { kind = "divider" } end
+  generator(owner, root)
+  context = { owner = owner, entries = root.entries }
+end }
 SlashCmdList = {}
 
 -- Frames, buttons and textures: what the addon reads back is kept, every other call does nothing.
@@ -88,6 +98,7 @@ local function widget(kind, name, parent)
   function f:GetChecked() return self.checked end
   function f:SetDataProvider(list) self.rows = list end
   function f:SetHyperlinksEnabled(on) self.links = on end
+  function f:RegisterForClicks(...) self.clicks = { ... } end
   function f:IsMouseOver() return self.over end
   -- a call the stand-in does not know does nothing; a field it does not have is nil
   return setmetatable(f, { __index = function(_, key)
@@ -903,7 +914,7 @@ def folder_rows():
     tip = g.GameTooltip
     check("a row's tooltip: beside the pointer, with how names and links work",
           (tip.anchor, tip.lines[1], tip.lines[len(tip.lines)]),
-          ("ANCHOR_CURSOR_RIGHT", "Mage in Trade", "The name and the links work as in chat: click, or right-click the name."))
+          ("ANCHOR_CURSOR_RIGHT", "Mage in Trade", "The name and the links work as in chat."))
     row.scripts.OnHyperlinkEnter(row, "item:12345::::::::60:::::")
     check("pointing at an item link shows the item", (tip.link, owner_is(row), tip.anchor), ("item:12345::::::::60:::::", True, "ANCHOR_CURSOR_RIGHT"))
     row.scripts.OnHyperlinkEnter(row, "trade:Player-1-Smith:2018:164")
@@ -972,6 +983,58 @@ def folder_window():
     check("a place kept by an earlier version: the usual size there", (g.SpamFolderFrame.w, g.SpamFolderFrame.h, at(g.SpamFolderFrame)), (880, 440, [("CENTER", "CENTER", 12)]))
 
 
+def folder_clicks():
+    """A click on a row whispers its player; the right button opens a menu for the line."""
+    lua, g = fresh(WITH_TAB)
+    ad = "WTS |cnIQ4:|Hitem:12345::::::::60:::::|h[Hide of the Wild]|h|r cheap, more on discord.gg/example"
+    for line, (text, sender) in enumerate([(ad, "Mage"), (ad, "Mage"), ("an ordinary line said twice", "Lead"), ("an ordinary line said twice", "Lead")]):
+        g.chat("CHANNEL", text, sender, line + 1)
+    key = "Player-1-Mage\n" + ad.lower()
+    g.slash("")
+
+    def names():
+        return [row.record.name for row in g.SpamFolderFrameList.rows.values()]
+
+    def menu(row):
+        row.scripts.OnClick(row, "RightButton")
+        return [(e.kind, e.text) for e in g.context.entries.values()]
+
+    def press(row, text):
+        row.scripts.OnClick(row, "RightButton")
+        [e for e in g.context.entries.values() if e.text == text][0].click()
+
+    row = lua.eval('CreateFrame("Button")')
+    g.fill(row, [r for r in g.SpamFolderFrameList.rows.values() if r.record.name == "Mage"][0])
+    check("a row takes both mouse buttons", list(row.clicks.values()), ["LeftButtonUp", "RightButtonUp"])
+    row.scripts.OnClick(row, "LeftButton")
+    check("a click whispers the player", list(g.told.values()), ["Mage"])
+    check("the right button: a menu for the line", menu(row),
+          [("title", "Mage"), ("button", "Whisper"), ("button", "Copy the line"), ("button", "Always hide this line"), ("button", "Take it out of the folder")])
+    press(row, "Whisper")
+    check("Whisper in the menu", list(g.told.values()), ["Mage", "Mage"])
+    press(row, "Copy the line")
+    box = g.StaticPopupDialogs.SPAMFOLDER_COPY
+    lua.execute('copied = {} local box = { SetText = function(_, t) copied.text = t end, HighlightText = function() copied.marked = true end,'
+                ' SetFocus = function() end } StaticPopupDialogs.SPAMFOLDER_COPY.OnShow({ GetEditBox = function() return box end })')
+    check("Copy the line: the line as it reads, in a box without a length limit",
+          (g.popups[len(g.popups)], box.hasEditBox, box.maxLetters, g.copied.text, g.copied.marked, "This line of Mage" in box.text),
+          ("SPAMFOLDER_COPY", True, 0, "WTS [Hide of the Wild] cheap, more on discord.gg/example", True, True))
+    press(row, "Always hide this line")
+    g.run()
+    check("Always hide in the menu", (g.SpamFolderDB.records[key].always, menu(row)[3]), (True, ("button", "Stop always hiding this line")))
+    press(row, "Stop always hiding this line")
+    g.run()
+    check("and off again", (g.SpamFolderDB.records[key].always, names()), (None, ["Lead", "Mage"]))
+    press(row, "Take it out of the folder")
+    check("Take it out: gone from the folder and from the open window at once", (g.SpamFolderDB.records[key], names(), "The folder holds 1 line " in g.slash("status")),
+          (None, ["Lead"], True))
+    row = lua.eval('CreateFrame("Button")')
+    g.fill(row, g.SpamFolderFrameList.rows[1])
+    lua.execute('for _, record in pairs(SpamFolderDB.records) do record.name = "?" end')
+    row.scripts.OnClick(row, "LeftButton")
+    check("a line whose player is not known: no whisper", len(list(g.told.values())), 2)
+
+
 def introduction():
     """What a player sees the first time, and where ideas and bug reports go."""
     lua, g = fresh(WITH_TAB)
@@ -986,6 +1049,7 @@ def introduction():
     check("the options page shows it again", (g.rows[20].text, list(g.popups.values())), ("Show it", ["SPAMFOLDER_WELCOME"]))
     g.rows[21].click()
     where = g.StaticPopupDialogs.SPAMFOLDER_FEEDBACK
+    check("the address box has no length limit", where.maxLetters, 0)
     check("ideas and bug reports", (g.rows[21].text, "https://example.test/spam-folder" in where.text, "Spam Folder 9.9.9" in where.text, where.hasEditBox),
           ("Show the address", True, True, True))
     lua.execute('box = { SetText = function(self, t) self.text = t end, HighlightText = function(self) self.marked = true end,'
@@ -1114,6 +1178,7 @@ own_list()
 folder()
 folder_rows()
 folder_window()
+folder_clicks()
 introduction()
 minimap_and_options()
 if failures:

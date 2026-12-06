@@ -4,6 +4,8 @@
 
 - In the folder, a player's name and the links in a line work as they do in chat: click the name to whisper,
   right-click it for the game's menu, click an item or profession link to open it, point at an item to see it.
+- A click on a row whispers its player. A right-click opens a menu for the line: whisper, copy the line (to get at
+  an address in it), always hide it, or take it out of the folder.
 - Names in the folder are in their class colour.
 - The search box and the sorting by line go by the line as it reads. Typing "item" used to match every line that had
   an item link in it, because the hidden code of the link was searched too.

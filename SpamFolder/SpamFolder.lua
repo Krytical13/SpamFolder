@@ -882,21 +882,27 @@ local function Greet()
 	Welcome()
 end
 
-local function Feedback()
-	local Address = Meta("X-Website")
-	Popup("SPAMFOLDER_FEEDBACK", "Ideas and bug reports for Spam Folder " .. Meta("Version") .. " are welcome on its page:\n"
-		.. Address .. "\n\nThe address is in the box below.  Copy it with Ctrl+C and open it in your browser.", {
-		hasEditBox = true, editBoxWidth = 320,
+-- A dialog with a box that holds something to copy with Ctrl+C: the game has no other way to copy an address or a
+-- chat line.  (maxLetters 0 is no limit; without it the box keeps the limit of whichever dialog used it last.)
+local function CopyBox(Name, Text, Value)
+	Popup(Name, Text, {
+		hasEditBox = true, editBoxWidth = 320, maxLetters = 0,
 		OnShow = function(self)
 			local Box = (self.GetEditBox and self:GetEditBox()) or self.EditBox or self.editBox
 			if Box then
-				Box:SetText(Address)
+				Box:SetText(Value)
 				Box:HighlightText()
 				Box:SetFocus()
 			end
 		end,
 		EditBoxOnEscapePressed = _G.StaticPopup_StandardEditBoxOnEscapePressed,
 	})
+end
+
+local function Feedback()
+	local Address = Meta("X-Website")
+	CopyBox("SPAMFOLDER_FEEDBACK", "Ideas and bug reports for Spam Folder " .. Meta("Version") .. " are welcome on its page:\n"
+		.. Address .. "\n\nThe address is in the box below.  Copy it with Ctrl+C and open it in your browser.", Address)
 end
 
 -- What the folder window (Folder.lua) uses.
@@ -923,6 +929,19 @@ function NS.EmptyFolder()
 	Popup("SPAMFOLDER_EMPTY", "Take " .. HowMany(Count) .. " out of the folder?  Lines you always hide stay.", {
 		button1 = _G.YES or "Yes", button2 = _G.NO or "No", OnAccept = function() EmptyFolder() end,
 	})
+end
+
+-- Takes one line out of the folder, and with that off the player's list when it was on it.
+function NS.Remove(Key)
+	if not DB or type(DB.records[Key]) ~= "table" then return end
+	DB.records[Key] = nil
+	RecordCount = RecordCount - 1
+	Changed()
+end
+-- A line as it reads, in a box it can be copied from.
+function NS.CopyLine(Record)
+	CopyBox("SPAMFOLDER_COPY", "This line of " .. Short(Record.name) .. " is in the box below.  Copy it with Ctrl+C.",
+		strtrim(Bare(Record.text)))
 end
 
 -- Brings the Spam tab back after the player closed it.  Returns what to tell the player, if anything.
