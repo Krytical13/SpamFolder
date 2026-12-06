@@ -1,7 +1,7 @@
 ## Interface: 16001
 ## Title: Spam Folder
 ## Notes: Shows a public chat line the first time and hides the same player's exact repeats of it for a while, in channels, /say, /yell and custom emotes.  Nothing is hidden the first time it is said.  The hidden repeats are listed in a chat tab named Spam and kept in a folder you can read, search and sort.  Click the minimap button or type /spamfolder.
-## Version: 1.3.1
+## Version: 1.3.2
 ## Category: Chat
 ## Author: Krytical13
 ## X-License: MIT

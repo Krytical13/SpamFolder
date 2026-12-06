@@ -156,11 +156,36 @@ function fire(event, ...)
   for _, f in ipairs(frames) do if f.handler then f.handler(f, event, ...) end end
   run()
 end
-function load(name, source) assert(loadstring(source, name))("SpamFolder", NS) end
+loaded = {}
+function load(name, source)
+  loaded[#loaded + 1] = { name, source }
+  assert(loadstring(source, name))("SpamFolder", NS)
+end
 function start()
   fire("ADDON_LOADED", "SpamFolder")
   fire("PLAYER_LOGIN")
   fire("PLAYER_ENTERING_WORLD", not reloading, reloading or false) -- set reloading for a /reload instead of a login
+  -- the line the addon writes at the top of its tab is taken away again, so the checks count hidden lines only
+  first_lines = { sent = sent }
+  sent = {}
+  for i = 1, 10 do
+    local f = _G["ChatFrame" .. i]
+    if f and f.lines then first_lines[i] = f.lines f.lines = {} end
+  end
+end
+-- The game going through a reload (or a logout and login): the addon is loaded afresh, its saved settings stay.
+-- timer is what the game's own timer reads afterwards (it starts again with the game); clock_then is the time of day
+-- when the player is back, for a break between logout and login.
+function again(as_reload, timer, clock_then)
+  fire("PLAYER_LOGOUT")
+  if timer then now = timer end
+  if clock_then then clock = clock_then end
+  frames, filters, menus, rows, settings, later, NS = {}, {}, {}, {}, {}, {}, {}
+  reloading = as_reload
+  local files = loaded
+  loaded = {}
+  for _, f in ipairs(files) do load(f[1], f[2]) end
+  start()
 end
 function chat(kind, text, sender, line, flag)
   local event = "CHAT_MSG_" .. kind
@@ -476,6 +501,39 @@ def counts_reset_switches():
         g.SpamFolderDB[key] = True
     g.settings.SPAMFOLDER_YELL.SetValue(g.settings.SPAMFOLDER_YELL, False)
     check("switched from the options page", (g.SpamFolderDB.yell, g.chat("YELL", AD, "Seller", 40)), (False, False))
+
+
+def through_a_reload():
+    """What was shown is remembered through a reload or relog, and the tab says what it is for."""
+    lua, g = fresh(WITH_TAB)
+    check("the tab starts with one line saying what it is for", (len(g.first_lines.sent), "Hidden repeats are listed here" in g.first_lines.sent[1].line),
+          (1, True))
+    g.chat("CHANNEL", AD, "Seller", 1)
+    g.chat("CHANNEL", AD, "Seller", 2)
+    g.chat("SAY", "selling ports to every city", "Mage", 3)
+    g.now, g.clock = 1000 + 5 * 60, 1000000 + 5 * 60
+    g.again(True, 40)
+    check("after a reload a repeat is still hidden", (g.chat("CHANNEL", AD, "Seller", 4), g.chat("SAY", "selling ports to every city", "Mage", 5)),
+          (True, True))
+    check("and counted on", (g.sent[1].line.endswith(AD + note(3)), g.sent[2].line.endswith(note(2))), (True, True))
+    check("nothing is left in the saved settings while playing", g.SpamFolderDB.seen, None)
+    g.now, g.clock = 40 + 10 * 60, 1000000 + 15 * 60
+    g.again(False, 5)
+    check("after a relog too, inside the 30 minutes", g.chat("CHANNEL", AD, "Seller", 6), True)
+    g.now, g.clock = 5 + 60, 1000000 + 16 * 60
+    g.again(False, 5, 1000000 + 46 * 60)
+    check("but not after the time is over", (g.chat("CHANNEL", AD, "Seller", 7), g.chat("CHANNEL", AD, "Seller", 8)), (False, True))
+    g.slash("reset")
+    g.again(True)
+    check("a reset is not undone by a reload", g.chat("CHANNEL", AD, "Seller", 9), False)
+    lua, g = fresh(WITH_TAB + ' SpamFolderDB = { welcomed = true, seen = { [5] = 1, bad = "x", ok = { at = "never" } } }')
+    check("damaged memory is ignored", (g.chat("CHANNEL", AD, "Seller", 1), g.SpamFolderDB.seen), (False, None))
+
+    lua, g = fresh('game_windows() stored[3] = { name = "Spam", shown = true, docked = 3, groups = {}, channels = {} } rebuild()'
+                   ' SpamFolderCharDB = { game = true } SpamFolderDB = { welcomed = true }')
+    check("the game's own chat tab gets the line too", (len(g.first_lines[3]), "type /spamfolder" in g.first_lines[3][1].line), (1, True))
+    lua, g = fresh("game_windows()")
+    check("no tab yet: no line anywhere", [len(g.first_lines[i]) for i in range(1, 5)], [0, 0, 0, 0])
 
 
 def closer_to_the_game():
@@ -916,6 +974,7 @@ with_spam_tab()
 without_spam_tab()
 game_chat()
 counts_reset_switches()
+through_a_reload()
 closer_to_the_game()
 own_list()
 folder()

@@ -57,10 +57,9 @@ All options are in Settings > AddOns > Spam Folder. Settings and the folder are 
 
 ## Status
 
-Used in the game so far: the filter, the Spam tab in Chattynator, the introduction, the options page and the minimap
-button. Not yet confirmed in the game: rows in the folder window, and the Spam tab in the game's own chat windows.
-Every call into the game was checked against the client's interface code, and both parts are covered by the tests
-below, but that is not the same as having seen them work. Reports are welcome.
+Used in the game: the filter, the Spam tab in the game's own chat and in Chattynator, the folder window, the
+introduction, the options page and the minimap button. The right-click menu on a name has only been run in the tests
+so far. Reports are welcome.
 
 ## Ideas and bug reports
 

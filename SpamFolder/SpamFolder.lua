@@ -485,6 +485,35 @@ local function Forget()
 	ShownAt, Sent, Keys, SweepAt = {}, {}, 0, MAX_KEYS
 end
 
+-- What was shown is kept through a reload or a relog, so a repeat stays hidden for its full time.  Kept by the clock,
+-- because the game's own timer starts again with the game.
+local function SaveSeen()
+	local Now, Clock, Span = GetTime(), time(), Window()
+	local Seen, Count = {}, 0
+	for Key, When in pairs(ShownAt) do
+		local Age = Now - When
+		if Age < Span and Count < MAX_KEYS then
+			Seen[Key] = { at = math.floor(Clock - Age), n = Sent[Key] }
+			Count = Count + 1
+		end
+	end
+	DB.seen = Seen
+end
+
+local function RestoreSeen()
+	local Seen = DB.seen
+	DB.seen = nil
+	if type(Seen) ~= "table" then return end
+	local Now, Clock, Span = GetTime(), time(), Window()
+	for Key, Entry in pairs(Seen) do
+		local Age = type(Key) == "string" and type(Entry) == "table" and Clock - (tonumber(Entry.at) or 0)
+		if Age and Age >= 0 and Age < Span and not ShownAt[Key] then
+			ShownAt[Key], Sent[Key] = Now - Age, tonumber(Entry.n) or 1
+			Keys = Keys + 1
+		end
+	end
+end
+
 ---------------------------------------------------------------------------------------------------------------------
 -- The player's own list: lines of one player that stay hidden however much time passes.
 
@@ -974,7 +1003,12 @@ end
 Frame:RegisterEvent("ADDON_LOADED")
 Frame:RegisterEvent("PLAYER_LOGIN")
 Frame:RegisterEvent("PLAYER_ENTERING_WORLD")
+Frame:RegisterEvent("PLAYER_LOGOUT")
 Frame:SetScript("OnEvent", function(_, Event, Name)
+	if Event == "PLAYER_LOGOUT" then -- also sent before a reload
+		if DB then SaveSeen() end
+		return
+	end
 	if Event == "PLAYER_ENTERING_WORLD" then
 		-- Name is the event's first value here: true when the player logged in, false after a reload or a loading screen.
 		Frame:UnregisterEvent("PLAYER_ENTERING_WORLD")
@@ -991,6 +1025,11 @@ Frame:SetScript("OnEvent", function(_, Event, Name)
 		if C_Timer and C_Timer.After then
 			C_Timer.After(3, function()
 				EnsureTab(false)
+				-- The tab starts every session empty: one line says what it is for.
+				if HasTab() then
+					ToSpamTab("Hidden repeats are listed here as they happen.  Everything hidden earlier is in the folder:"
+						.. " click the minimap button or type /spamfolder.", 0.6, 0.6, 0.6)
+				end
 				Greet()
 			end)
 		end
@@ -1019,6 +1058,7 @@ Frame:SetScript("OnEvent", function(_, Event, Name)
 	if type(DB.madeTabs) ~= "table" then DB.madeTabs = {} end
 	if type(DB.records) ~= "table" then DB.records = {} end
 	Prune()
+	RestoreSeen()
 	local Add = (ChatFrameUtil and ChatFrameUtil.AddMessageEventFilter) or _G.ChatFrame_AddMessageEventFilter
 	if Add then
 		for _, ChatEvent in ipairs(EVENTS) do Add(ChatEvent, Filter) end

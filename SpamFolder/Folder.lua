@@ -2,13 +2,13 @@
 -- search box, list and button parts the first time it is opened.
 local _, NS = ...
 
-local WIDTH, HEIGHT, ROW_HEIGHT = 820, 440, 20
+local WIDTH, HEIGHT, ROW_HEIGHT = 880, 440, 20
 local LIST_WIDTH = WIDTH - 36 -- between the left edge of the list and its scroll bar
 -- The column named "text" takes the room the others leave.
 local COLUMNS = {
 	{ key = "last", title = "Last hidden", width = 92, descending = true },
-	{ key = "name", title = "Player", width = 110 },
-	{ key = "where", title = "Where", width = 84 },
+	{ key = "name", title = "Player", width = 130 },
+	{ key = "where", title = "Where", width = 116 },
 	{ key = "text", title = "Line" },
 	{ key = "hidden", title = "Hidden", width = 56, descending = true },
 	{ key = "always", title = "Always hide", width = 84, descending = true },
