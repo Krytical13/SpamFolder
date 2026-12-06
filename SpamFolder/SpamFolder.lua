@@ -15,7 +15,9 @@ local MIN_LENGTH = 12 -- shorter lines ("ty", "lol", "thanks") are never hidden 
 local MIN_MINUTES, MAX_MINUTES = 5, 240
 local MAX_LINES, MAX_KEYS, MAX_CHOSEN, MAX_RECORDS = 1024, 3000, 500, 2000
 -- How long a hidden line stays in the folder, in days.
-local KEEP_CHOICES = { { 0, "Until I log out" }, { 1, "1 day" }, { 3, "3 days" }, { 7, "7 days" }, { 14, "14 days" }, { 30, "30 days" } }
+local KEEP_CHOICES = {
+	{ 0, "Until I log out" }, { 1, "1 day" }, { 3, "3 days" }, { 7, "7 days" }, { 14, "14 days" }, { 30, "30 days" },
+}
 local PLACES = { SAY = "Say", YELL = "Yell", EMOTE = "Emote" }
 local TAB_NAME = "Spam"
 local TAB_COLOUR = "8c8c8c"
@@ -71,6 +73,20 @@ end
 
 local function HowMany(Count)
 	return Count == 1 and "1 line" or (Count .. " lines")
+end
+
+-- The class of a player the game has met, as it names classes ("MAGE"); nil for a player it does not know.
+local function ClassOf(GUID)
+	local Info = _G.GetPlayerInfoByGUID
+	if type(GUID) ~= "string" or not Info then return nil end
+	local _, Class = Info(GUID)
+	return type(Class) == "string" and Class or nil
+end
+
+-- A chat line as it reads: without the codes for colours, links, pictures and line breaks.
+local function Bare(Text)
+	Text = Text:gsub("|c[nN][^:|]*:", ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("|H.-|h(.-)|h", "%1")
+	return (Text:gsub("|T.-|t", ""):gsub("|A.-|a", ""):gsub("|n", " "))
 end
 
 -- Key, Sender and Message are kept for the lines a player may put on, or take off, their list.
@@ -188,7 +204,8 @@ end
 -- Opening the window from addon code would show it at once, but would leave the chat frames marked as changed by an
 -- addon until the next reload.
 local function AskGameTab()
-	local Info, SetName, SetShown, SetDocked = _G.GetChatWindowInfo, _G.SetChatWindowName, _G.SetChatWindowShown, _G.SetChatWindowDocked
+	local Info, SetName = _G.GetChatWindowInfo, _G.SetChatWindowName
+	local SetShown, SetDocked = _G.SetChatWindowShown, _G.SetChatWindowDocked
 	if not Info or not SetName or not SetShown or not SetDocked then return false end
 	local Reserved = (C_ChatInfo and C_ChatInfo.GetNumReservedChatWindows and C_ChatInfo.GetNumReservedChatWindows()) or 3
 	local Builtin = _G.IsBuiltinChatWindow -- the game's own windows, which have no Close in their menu
@@ -307,7 +324,10 @@ local function EnsureTab(Force)
 		print("Spam Folder: the lines it hides will be listed in a chat tab named " .. TAB_NAME
 			.. ".  The tab appears after /reload or at your next login.")
 		-- At the first login the introduction offers the reload.
-		if DB.welcomed then Popup("SPAMFOLDER_RELOAD", "Spam Folder set up the chat tab named " .. TAB_NAME .. ".  It appears after a reload.", RELOAD) end
+		if DB.welcomed then
+			local Text = "Spam Folder set up the chat tab named " .. TAB_NAME .. ".  It appears after a reload."
+			Popup("SPAMFOLDER_RELOAD", Text, RELOAD)
+		end
 	end
 	return false
 end
@@ -319,7 +339,7 @@ local function Describe(Event, Message, Sender, ChannelName, ChannelIndex, GUID,
 	local Kind = Event:sub(10)
 	local Name = Short(Sender)
 	if Kind ~= "EMOTE" then Name = "[" .. Name .. "]" end -- the game writes an emote's name without brackets
-	local Class = type(GUID) == "string" and _G.GetPlayerInfoByGUID and select(2, _G.GetPlayerInfoByGUID(GUID))
+	local Class = ClassOf(GUID)
 	local Colour = Class and _G.RAID_CLASS_COLORS and _G.RAID_CLASS_COLORS[Class]
 	if Colour and Colour.colorStr then Name = "|c" .. Colour.colorStr .. Name .. "|r" end
 	Message = WithIcons(Message)
@@ -413,8 +433,8 @@ local function Prune(AtLogin)
 	RecordCount = Count
 end
 
--- Notes a hidden line in the folder.
-local function File(Key, Sender, Message, Place)
+-- Notes a hidden line in the folder, with the player's class while the game knows it, for the colour of the name.
+local function File(Key, Sender, Message, Place, GUID)
 	local Now = time()
 	local Record = DB.records[Key]
 	if not Record then
@@ -424,6 +444,7 @@ local function File(Key, Sender, Message, Place)
 	end
 	Record.name, Record.text, Record.where, Record.last = type(Sender) == "string" and Sender or "?", Message, Place, Now
 	Record.hidden = (tonumber(Record.hidden) or 0) + 1
+	Record.class = ClassOf(GUID) or Record.class
 	if RecordCount > MAX_RECORDS + MAX_CHOSEN + 100 then Prune() end
 	Changed()
 end
@@ -448,7 +469,7 @@ local function Filter(_, Event, Message, Sender, _, ChannelName, _, Flag, _, Cha
 		Hidden = Hidden + 1
 		local Place = PLACES[Event:sub(10)]
 		if not Place then Place = (type(BaseName) == "string" and BaseName ~= "" and BaseName) or tostring(ChannelName or "") end
-		File(Key, Sender, Message, Place)
+		File(Key, Sender, Message, Place, GUID)
 		local Line, R, G, B = Describe(Event, Message, Sender, ChannelName, ChannelIndex, GUID, LineID)
 		Line = Line .. Note(Chosen, Count)
 		-- After the chat window has finished with the line that is being hidden.
@@ -599,8 +620,7 @@ end
 
 -- The start of a chat line as plain text, for a menu entry.
 local function Preview(Text)
-	Text = Text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("|H.-|h(.-)|h", "%1"):gsub("|T.-|t", ""):gsub("|A.-|a", "")
-	Text = strtrim(Text)
+	Text = strtrim(Bare(Text))
 	if #Text <= PREVIEW_LENGTH then return Text end
 	local Cut = PREVIEW_LENGTH
 	while Cut > 1 do -- not in the middle of a letter that takes several bytes
@@ -680,7 +700,7 @@ end
 
 local Button
 
-local function ShowTip(Owner)
+local function ShowTip(Owner, InList)
 	local Tip = _G.GameTooltip
 	if not Tip or not DB then return end
 	Tip:SetOwner(Owner, "ANCHOR_LEFT")
@@ -693,7 +713,7 @@ local function ShowTip(Owner)
 	Tip:AddLine("In the folder: " .. HowMany(RecordCount) .. ".", 1, 1, 1)
 	Tip:AddLine("Click: open the folder")
 	Tip:AddLine("Right-click: options")
-	Tip:AddLine("Drag: move this button")
+	if not InList then Tip:AddLine("Drag: move this button") end
 	Tip:Show()
 end
 
@@ -761,7 +781,7 @@ local function UpdateButton()
 		Border:SetSize(52, 52)
 		Border:SetPoint("TOPLEFT")
 		Button:SetScript("OnClick", function(_, MouseButton) Clicked(MouseButton) end)
-		Button:SetScript("OnEnter", ShowTip)
+		Button:SetScript("OnEnter", function(self) ShowTip(self) end)
 		Button:SetScript("OnLeave", function() if _G.GameTooltip then _G.GameTooltip:Hide() end end)
 		Button:SetScript("OnDragStart", function(self) self:SetScript("OnUpdate", Dragging) end)
 		Button:SetScript("OnDragStop", function(self) self:SetScript("OnUpdate", nil) end)
@@ -774,6 +794,12 @@ end
 -- The game's own list of addons at the minimap (named in the TOC): same clicks as the minimap button.
 function SpamFolder_AddonCompartmentClick(_, MouseButton)
 	Clicked(MouseButton)
+end
+function SpamFolder_AddonCompartmentEnter(_, Entry)
+	if type(Entry) == "table" then ShowTip(Entry, true) end
+end
+function SpamFolder_AddonCompartmentLeave()
+	if _G.GameTooltip then _G.GameTooltip:Hide() end
 end
 
 OnChange.enabled = UpdateButton
@@ -811,7 +837,9 @@ local function Status()
 	local Extra = ""
 	if #Skipped > 0 then Extra = "  Not looked at: " .. table.concat(Skipped, ", ") .. "." end
 	local Chosen = ChosenCount()
-	if Chosen > 0 then Extra = Extra .. ("  Lines you chose to always hide: %d (/spamfolder clear empties that list)."):format(Chosen) end
+	if Chosen > 0 then
+		Extra = Extra .. ("  Lines you chose to always hide: %d (/spamfolder clear empties that list)."):format(Chosen)
+	end
 	return ("Spam Folder: %s.  A repeated line stays hidden for %d minutes.  Hidden since login: %d of %d lines.%s  %s  "
 		.. "The folder holds %s and keeps them %s.  /spamfolder opens it; /spamfolder on, off, <minutes>, reset, tab,"
 		.. " clear, minimap; or Settings > AddOns > Spam Folder."):format(
@@ -873,6 +901,15 @@ end
 
 -- What the folder window (Folder.lua) uses.
 NS.Short, NS.Lines, NS.OpenOptions, NS.KeepLabel, NS.WithIcons = Short, HowMany, OpenOptions, KeepLabel, WithIcons
+NS.Bare = Bare
+-- The colour of a line's player as chat colours names: by the class noted when the line was hidden, else by what the
+-- game knows of the player now.  Nil when neither is known.
+function NS.ClassColour(Key, Record)
+	local Class = Record.class
+	if type(Class) ~= "string" then Class = ClassOf(Key:match("^(Player%-[^\n]+)\n")) end
+	local Colour = Class and _G.RAID_CLASS_COLORS and _G.RAID_CLASS_COLORS[Class]
+	return type(Colour) == "table" and Colour.colorStr or nil
+end
 function NS.Saved() return DB end
 function NS.SetAlways(Key, On)
 	if DB then Choose(Key, On) end

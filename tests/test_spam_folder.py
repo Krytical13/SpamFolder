@@ -78,6 +78,8 @@ local function widget(kind, name, parent)
   function f:SetChecked(checked) self.checked = checked end
   function f:GetChecked() return self.checked end
   function f:SetDataProvider(list) self.rows = list end
+  function f:SetHyperlinksEnabled(on) self.links = on end
+  function f:IsMouseOver() return self.over end
   -- a call the stand-in does not know does nothing; a field it does not have is nil
   return setmetatable(f, { __index = function(_, key)
     if type(key) == "string" and key:match("^%u") then return function() end end
@@ -93,7 +95,10 @@ function CreateFrame(kind, name, parent)
 end
 Minimap = widget("Frame", "Minimap")
 GameTooltip = { lines = {} }
-function GameTooltip:SetOwner(owner) self.owner = owner self.lines = {} end
+function GameTooltip:SetOwner(owner, anchor) self.owner, self.anchor, self.link, self.lines = owner, anchor, nil, {} end
+function GameTooltip:SetHyperlink(link) if link == "item:0" then error("not a link the tooltip knows") end self.link = link end
+refs = {} -- what was handed to the game's own handling of a clicked link
+function SetItemRef(link, text, button) refs[#refs + 1] = { link, text, button } end
 function GameTooltip:GetOwner() return self.owner end
 function GameTooltip:SetText(text) self.lines[#self.lines + 1] = text end
 function GameTooltip:AddLine(text) self.lines[#self.lines + 1] = text end
@@ -767,7 +772,7 @@ def folder():
     row = lua.eval('CreateFrame("Button")')
     g.fill(row, g.SpamFolderFrameList.rows[2])
     check("a row", (row.cells.name.text, row.cells.where.text, row.cells.text.text, row.cells.hidden.text, row.check.checked, bool(row.cells.last.text)),
-          ("Mage", "Say", "selling ports to every city", 1, False, True))
+          ("|Hplayer:Mage-Realm|hMage|h", "Say", "selling ports to every city", 1, False, True))
     row.scripts.OnEnter(row)
     check("its tooltip", (g.GameTooltip.lines[1], g.GameTooltip.lines[2]), ("Mage in Say", "selling ports to every city"))
     row.check.checked = True
@@ -783,7 +788,7 @@ def folder():
     g.SpamFolderFrameOnly.checked = False
     click("SpamFolderFrameOnly")
     g.fill(row, g.SpamFolderFrameList.rows[1])
-    check("the row frame is used again for another line", (row.cells.name.text, row.check.checked), ("Lead", False))
+    check("the row frame is used again for another line", (row.cells.name.text, row.check.checked), ("|Hplayer:Lead|hLead|h", False))
     g.clock = 1000240
     g.chat("CHANNEL", "LFM Deadmines need a tank", "Lead", 10)
     g.chat("CHANNEL", "LFM Deadmines need a tank", "Lead", 11)
@@ -836,6 +841,81 @@ def folder():
           (2000, None, True))
     check("the choices for how long", [(o.value, o.label) for o in g.rows[14].options().values()],
           [(0, "Until I log out"), (1, "1 day"), (3, "3 days"), (7, "7 days"), (14, "14 days"), (30, "30 days")])
+
+
+def folder_rows():
+    """Rows of the folder: the line as it reads is searched and sorted; names and links act as they do in chat."""
+    lua, g = fresh(WITH_TAB)
+    item = "WTS |cnIQ4:|Hitem:12345::::::::60:::::|h[Hide of the Wild]|h|r cheap, whisper me"
+    craft = "|cffffd000|Htrade:Player-1-Smith:2018:164|h[Blacksmithing]|h|r LFW  your mats"
+    for line, (text, sender) in enumerate([(item, "Mage"), (item, "Mage"), (craft, "Smith"), (craft, "Smith"),
+                                           ("an ordinary line said twice", "Lead"), ("an ordinary line said twice", "Lead")]):
+        g.chat("CHANNEL", text, sender, line + 1)
+    mage = g.SpamFolderDB.records["Player-1-Mage\n" + item.lower()]
+    check("the class is noted with the line while the game knows it", (mage["class"], g.SpamFolderDB.records["Player-1-Lead\nan ordinary line said twice"]["class"]),
+          ("MAGE", None))
+    check("a name's menu shows the line as it reads", [e.text for e in g.menu("Mage", 1).values() if e.kind == "button"],
+          ["Always hide: WTS [Hide of the Wild] cheap, wh..."])
+
+    def names():
+        return [row.record.name for row in g.SpamFolderFrameList.rows.values()]
+
+    def search(words):
+        g.SpamFolderFrameSearch.text = words
+        g.SpamFolderFrameSearch.scripts.OnTextChanged(g.SpamFolderFrameSearch)
+        return names()
+
+    g.slash("")
+    check("the codes of a link or a colour are not searched", (search("item"), search("iq4"), search("cffffd000"), search("trade:")), ([], [], [], []))
+    check("what a link reads as is", (search("hide of the wild"), search("[Blacksmithing] lfw your")), (["Mage"], ["Smith"]))
+    search("")
+    g.SpamFolderFrameSort_text.scripts.OnClick(g.SpamFolderFrameSort_text)
+    g.run()
+    check("sorted by the line as it reads", names(), ["Smith", "Lead", "Mage"])
+
+    def owner_is(frame):
+        """Whether the tooltip belongs to this frame, asked inside Lua where two tables can be compared."""
+        g.probe = frame
+        return lua.eval("GameTooltip.owner == probe")
+
+    def row_of(name):
+        row = lua.eval('CreateFrame("Button")')
+        g.fill(row, [r for r in g.SpamFolderFrameList.rows.values() if r.record.name == name][0])
+        return row
+
+    row = row_of("Mage")
+    check("a name: class colour, and the link chat puts on a name", (row.cells.name.text, row.links), ("|Hplayer:Mage|h|cff3fc7ebMage|r|h", True))
+    check("a name of a player the game does not know: plain", row_of("Lead").cells.name.text, "|Hplayer:Lead|hLead|h")
+    mage["class"] = None
+    check("a line from before the class was noted: asked from the game", row_of("Mage").cells.name.text, "|Hplayer:Mage|h|cff3fc7ebMage|r|h")
+    row.scripts.OnHyperlinkClick(row, "player:Mage", "|Hplayer:Mage|hMage|h", "RightButton")
+    check("a click on a name or a link goes to the game", list(g.refs[len(g.refs)].values()), ["player:Mage", "|Hplayer:Mage|hMage|h", "RightButton"])
+    row.scripts.OnEnter(row)
+    tip = g.GameTooltip
+    check("a row's tooltip: beside the pointer, with how names and links work",
+          (tip.anchor, tip.lines[1], tip.lines[len(tip.lines)]),
+          ("ANCHOR_CURSOR_RIGHT", "Mage in Trade", "The name and the links work as in chat: click, or right-click the name."))
+    row.scripts.OnHyperlinkEnter(row, "item:12345::::::::60:::::")
+    check("pointing at an item link shows the item", (tip.link, owner_is(row), tip.anchor), ("item:12345::::::::60:::::", True, "ANCHOR_CURSOR_RIGHT"))
+    row.scripts.OnHyperlinkEnter(row, "trade:Player-1-Smith:2018:164")
+    check("pointing at another kind of link: the row's tooltip", (tip.link, tip.lines[1]), (None, "Mage in Trade"))
+    row.scripts.OnHyperlinkEnter(row, "item:0")
+    check("a link the game's tooltip refuses: the row's tooltip", tip.lines[1], "Mage in Trade")
+    row.over = True
+    row.scripts.OnHyperlinkLeave(row)
+    check("off the link, still on the row: the row's tooltip", (owner_is(row), tip.lines[1]), (True, "Mage in Trade"))
+    row.over = False
+    row.scripts.OnHyperlinkLeave(row)
+    check("off the row: no tooltip", tip.owner, None)
+
+    entry = lua.eval('CreateFrame("Button")')
+    g.SpamFolder_AddonCompartmentEnter("SpamFolder", entry)
+    lines = list(tip.lines.values())
+    check("the game's list of addons: the button's tooltip without the dragging", (owner_is(entry), lines[0], "Drag: move this button" in lines, "Click: open the folder" in lines),
+          (True, "Spam Folder", False, True))
+    g.SpamFolder_AddonCompartmentLeave("SpamFolder", entry)
+    check("and it goes away", tip.owner, None)
+    check("the TOC names both", all(("## AddonCompartmentFunc%s: SpamFolder_AddonCompartment%s" % pair) in TOC for pair in (("OnEnter", "Enter"), ("OnLeave", "Leave"))), True)
 
 
 def introduction():
@@ -978,6 +1058,7 @@ through_a_reload()
 closer_to_the_game()
 own_list()
 folder()
+folder_rows()
 introduction()
 minimap_and_options()
 if failures:

@@ -36,8 +36,21 @@ local function When(Stamp)
 	return date("%d %b %H:%M", Stamp)
 end
 
+-- A line as it reads, in lower case and with single spaces: what is searched and sorted, so the codes of a colour or
+-- a link in it are not.  Worked out once per line.
+local Read = setmetatable({}, { __mode = "k" })
+local function Plain(Record)
+	local Entry = Read[Record]
+	if not Entry or Entry.of ~= Record.text then
+		Entry = { of = Record.text, text = (NS.Bare(Record.text):lower():gsub("%s+", " ")) }
+		Read[Record] = Entry
+	end
+	return Entry.text
+end
+
 local function SortValue(Record)
 	if SortKey == "always" then return Record.always and 1 or 0 end
+	if SortKey == "text" then return Plain(Record) end
 	if SortKey == "last" or SortKey == "hidden" then return tonumber(Record[SortKey]) or 0 end
 	if SortKey == "name" then return NS.Short(Record.name):lower() end
 	return tostring(Record[SortKey] or ""):lower()
@@ -54,10 +67,9 @@ local function Before(A, B)
 	return A.key < B.key
 end
 
--- The words typed in the search box are looked for in the line, the player's name and the place.
-local function Matches(Key, Record, Query)
-	local Start = Key:find("\n", 1, true) or 0
-	return Key:find(Query, Start + 1, true) ~= nil
+-- The words typed in the search box are looked for in the line as it reads, the player's name and the place.
+local function Matches(Record, Query)
+	return Plain(Record):find(Query, 1, true) ~= nil
 		or Record.name:lower():find(Query, 1, true) ~= nil
 		or tostring(Record.where or ""):lower():find(Query, 1, true) ~= nil
 end
@@ -65,12 +77,12 @@ end
 local function Refresh()
 	Pending = nil
 	if not Frame or not Frame:IsShown() then return end
-	local Query = strtrim(Search:GetText() or ""):lower()
+	local Query = strtrim(Search:GetText() or ""):lower():gsub("%s+", " ")
 	local Chosen = Only:GetChecked() and true or false
 	local Rows, Total = {}, 0
 	for Key, Record in pairs(NS.Saved().records) do
 		Total = Total + 1
-		if (not Chosen or Record.always) and (Query == "" or Matches(Key, Record, Query)) then
+		if (not Chosen or Record.always) and (Query == "" or Matches(Record, Query)) then
 			Rows[#Rows + 1] = { key = Key, record = Record, sort = SortValue(Record) }
 		end
 	end
@@ -116,7 +128,7 @@ end
 local function ShowRowTip(Row)
 	local Record, Tip = Row.record, GameTooltip
 	if not Record or not Tip then return end
-	Tip:SetOwner(Row, "ANCHOR_RIGHT")
+	Tip:SetOwner(Row, "ANCHOR_CURSOR_RIGHT") -- beside the pointer: the row is as wide as the window
 	Tip:SetText(NS.Short(Record.name) .. (Record.where and Record.where ~= "" and (" in " .. Record.where) or ""))
 	Tip:AddLine(NS.WithIcons(Record.text), 1, 1, 1, true)
 	Tip:AddLine(" ")
@@ -128,11 +140,50 @@ local function ShowRowTip(Row)
 	if Record.always then
 		Tip:AddLine("You chose to always hide this line of this player.", nil, nil, nil, true)
 	end
+	Tip:AddLine("The name and the links work as in chat: click, or right-click the name.", 0.6, 0.6, 0.6, true)
 	Tip:Show()
 end
 
 local function HideTip()
 	if GameTooltip then GameTooltip:Hide() end
+end
+
+-- A player's name as chat writes it: in the class colour where the class is known, and as the link the game puts
+-- on a name in chat, so a click whispers and a right-click opens the game's menu for that player.
+local function NameLink(Key, Record)
+	local Name = NS.Short(Record.name)
+	local Colour = NS.ClassColour(Key, Record)
+	if Colour then Name = "|c" .. Colour .. Name .. "|r" end
+	if Record.name == "" or Record.name == "?" or Record.name:find("[|:]") then return Name end
+	return "|Hplayer:" .. Record.name .. "|h" .. Name .. "|h"
+end
+
+-- A click on a name or on a link in a row is handed to the game, which does what it does for a click in chat.
+local function ClickLink(_, Link, Text, MouseButton)
+	if type(SetItemRef) == "function" then SetItemRef(Link, Text, MouseButton) end
+end
+
+-- Pointing at a link the game's tooltip can show (an item, an enchant, a spell, a quest) shows it; anything else
+-- shows the row's own tooltip.
+local SHOWABLE = { item = true, enchant = true, spell = true, quest = true }
+local function EnterLink(Row, Link)
+	local Tip = GameTooltip
+	if Tip and Tip.SetHyperlink and type(Link) == "string" and SHOWABLE[Link:match("^(%a+):") or ""] then
+		Tip:SetOwner(Row, "ANCHOR_CURSOR_RIGHT")
+		if pcall(Tip.SetHyperlink, Tip, Link) then
+			Tip:Show()
+			return
+		end
+	end
+	ShowRowTip(Row)
+end
+
+local function LeaveLink(Row)
+	if Row.IsMouseOver and Row:IsMouseOver() then
+		ShowRowTip(Row)
+	else
+		HideTip()
+	end
 end
 
 -- One row of the list.  The game hands out the same row frames again while the list is scrolled.
@@ -160,11 +211,17 @@ local function FillRow(Row, Data)
 		end
 		Row:SetScript("OnEnter", ShowRowTip)
 		Row:SetScript("OnLeave", HideTip)
+		if Row.SetHyperlinksEnabled then
+			Row:SetHyperlinksEnabled(true)
+			Row:SetScript("OnHyperlinkClick", ClickLink)
+			Row:SetScript("OnHyperlinkEnter", EnterLink)
+			Row:SetScript("OnHyperlinkLeave", LeaveLink)
+		end
 	end
 	local Record = Data.record
 	Row.key, Row.record = Data.key, Record
 	Row.cells.last:SetText(When(Record.last))
-	Row.cells.name:SetText(NS.Short(Record.name))
+	Row.cells.name:SetText(NameLink(Data.key, Record))
 	Row.cells.where:SetText(Record.where or "")
 	Row.cells.text:SetText(NS.WithIcons(Record.text))
 	Row.cells.hidden:SetText(tonumber(Record.hidden) or 0)

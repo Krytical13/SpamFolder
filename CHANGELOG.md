@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.4.0
+
+- In the folder, a player's name and the links in a line work as they do in chat: click the name to whisper,
+  right-click it for the game's menu, click an item or profession link to open it, point at an item to see it.
+- Names in the folder are in their class colour.
+- The search box and the sorting by line go by the line as it reads. Typing "item" used to match every line that had
+  an item link in it, because the hidden code of the link was searched too.
+- A row's tooltip opens beside the pointer, not at the far right end of the row.
+- Pointing at Spam Folder in the game's list of addons at the minimap shows the same tooltip as the minimap button.
+
 ## 1.3.2
 
 - A reload or a relog no longer makes Spam Folder forget what it has shown: a repeat stays hidden for its full time.
