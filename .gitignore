@@ -1,0 +1,5 @@
+__pycache__/
+dist/
+# measurements made with one player's saved chat, and working notes: not part of the addon
+private/
+chat_lines.json

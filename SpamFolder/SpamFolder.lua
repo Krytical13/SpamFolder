@@ -1,0 +1,1064 @@
+-- Spam Folder: a public chat line is shown the first time; the same player's exact repeats of it are hidden for a while,
+-- listed in a chat tab named "Spam" and kept in a folder that can be read, searched and sorted (Folder.lua).  Nothing is
+-- judged by its words, so a line is never hidden the first time it is said, unless the player chose that line.
+local AddonName, NS = ...
+
+local Defaults = {
+	enabled = true, minutes = 30, list = true,
+	channels = true, say = true, yell = true, emote = true,
+	button = true, keep = 7,
+}
+local EVENTS = { "CHAT_MSG_CHANNEL", "CHAT_MSG_SAY", "CHAT_MSG_YELL", "CHAT_MSG_EMOTE" }
+local SWITCH = { CHAT_MSG_CHANNEL = "channels", CHAT_MSG_SAY = "say", CHAT_MSG_YELL = "yell", CHAT_MSG_EMOTE = "emote" }
+local SWITCH_NAMES = { { "channels", "channels" }, { "say", "/say" }, { "yell", "/yell" }, { "emote", "custom emotes" } }
+local MIN_LENGTH = 12 -- shorter lines ("ty", "lol", "thanks") are never hidden by themselves
+local MIN_MINUTES, MAX_MINUTES = 5, 240
+local MAX_LINES, MAX_KEYS, MAX_CHOSEN, MAX_RECORDS = 1024, 3000, 500, 2000
+-- How long a hidden line stays in the folder, in days.
+local KEEP_CHOICES = { { 0, "Until I log out" }, { 1, "1 day" }, { 3, "3 days" }, { 7, "7 days" }, { 14, "14 days" }, { 30, "30 days" } }
+local PLACES = { SAY = "Say", YELL = "Yell", EMOTE = "Emote" }
+local TAB_NAME = "Spam"
+local TAB_COLOUR = "8c8c8c"
+local NOTE_COLOUR = "ff8c8c8c"
+local PREVIEW_LENGTH = 32
+local ICON = "Interface\\AddOns\\" .. AddonName .. "\\Icon"
+local BUTTON_ANGLE = 205 -- degrees around the minimap, counted from its right side
+
+local DB, CharDB
+local ShownAt, Sent, Keys = {}, {}, 0 -- player and text -> when that line was last shown, and how often it was sent
+local SweepAt = MAX_KEYS -- how many lines are remembered before the old ones are looked through
+local Lines, Ring, RingAt = {}, {}, 0 -- chat line id -> what was decided, because one line reaches every chat window
+local Hidden, Judged = 0, 0
+local RecordCount = 0 -- lines in the folder
+local Frame = CreateFrame("Frame")
+
+-- Forever hands addons some values they may not look at.  The game's check takes one value, so each is asked about.
+local function Readable(...)
+	local Check = _G.canaccessvalue
+	if not Check then return true end
+	for Index = 1, select("#", ...) do
+		local Value = select(Index, ...)
+		if Value ~= nil and not Check(Value) then return false end
+	end
+	return true
+end
+
+-- Two lines are the same line when this gives the same text: case and the amount of white space do not count.
+local function Normal(Message)
+	return (strtrim(Message):lower():gsub("%s+", " "))
+end
+
+-- {star}, {rt1} and the like as chat shows them.
+local function WithIcons(Message)
+	local Replace = C_ChatInfo and C_ChatInfo.ReplaceIconAndGroupExpressions
+	if not Replace then return Message end
+	local Ok, Text = pcall(Replace, Message, false, true)
+	if Ok and type(Text) == "string" then return Text end
+	return Message
+end
+
+-- The player's own lines and those of group members are always shown.
+local function Mine(GUID)
+	if type(GUID) ~= "string" then return false end
+	if GUID == UnitGUID("player") then return true end
+	local InGroup = (C_PartyInfo and C_PartyInfo.IsGUIDInGroup) or _G.IsGUIDInGroup
+	return InGroup and InGroup(GUID) and true or false
+end
+
+local function Short(Name)
+	return (_G.Ambiguate and _G.Ambiguate(Name, "short")) or Name
+end
+
+local function HowMany(Count)
+	return Count == 1 and "1 line" or (Count .. " lines")
+end
+
+-- Key, Sender and Message are kept for the lines a player may put on, or take off, their list.
+local function Remember(LineID, Hide, Key, Sender, Message)
+	RingAt = RingAt % MAX_LINES + 1
+	local Old = Ring[RingAt]
+	if Old then Lines[Old] = nil end
+	Ring[RingAt], Lines[LineID] = LineID, { hide = Hide, key = Key, sender = Sender, text = Message }
+	Judged = Judged + 1
+	return Hide
+end
+
+local function Window()
+	local Minutes = tonumber(DB and DB.minutes) or Defaults.minutes
+	return math.max(MIN_MINUTES, math.min(MAX_MINUTES, Minutes)) * 60
+end
+
+local function IsTabName(Name)
+	return type(Name) == "string" and Name:lower() == TAB_NAME:lower()
+end
+
+---------------------------------------------------------------------------------------------------------------------
+-- The Spam tab in Chattynator, which keeps its own chat windows.
+
+local function ChattyAPI()
+	local API = _G.Chattynator and _G.Chattynator.API
+	if type(API) == "table" and API.GetWindowsAndTabs and API.AddMessageToWindowAndTab then return API end
+end
+
+-- Chattynator's own way for an addon to write into one tab: the window and tab number of the tab named TAB_NAME.
+local function ChattyTab()
+	local API = ChattyAPI()
+	if not API then return end
+	local Ok, Windows = pcall(API.GetWindowsAndTabs)
+	if not Ok or type(Windows) ~= "table" then return end
+	for WindowIndex, Tabs in ipairs(Windows) do
+		if type(Tabs) == "table" then
+			for TabIndex, Name in ipairs(Tabs) do
+				if IsTabName(Name) then return API, WindowIndex, TabIndex end
+			end
+		end
+	end
+end
+
+-- The tabs of Chattynator's first window in the profile this character uses.
+local function ChattyTabList()
+	local Config, Profile = _G.CHATTYNATOR_CONFIG, _G.CHATTYNATOR_CURRENT_PROFILE
+	local Profiles = type(Config) == "table" and Config.Profiles
+	local Current = type(Profiles) == "table" and type(Profile) == "string" and Profiles[Profile]
+	local Windows = type(Current) == "table" and Current.windows
+	local Tabs = type(Windows) == "table" and type(Windows[1]) == "table" and Windows[1].tabs
+	if type(Tabs) == "table" then return Tabs, Profile end
+end
+
+-- Chattynator has no call for adding a tab, so the tab is added to its settings: an empty copy of one of its ordinary
+-- tabs that shows this addon's lines only.  When the settings do not look as expected, nothing is touched.
+local function MakeChattyTab()
+	local API, Tabs = ChattyAPI(), ChattyTabList()
+	if not API or not API.AddFilter or not API.RemoveFilter or not Tabs then return false end
+	local Template
+	for _, Tab in ipairs(Tabs) do
+		if type(Tab) == "table" and Tab.custom == nil and not Tab.isTemporary and type(Tab.name) == "string"
+			and type(Tab.groups) == "table" and type(Tab.channels) == "table" and type(Tab.addons) == "table"
+			and type(Tab.filters) == "table" then
+			Template = Tab
+			break
+		end
+	end
+	if not Template then return false end
+	local New = {}
+	for Key, Value in pairs(Template) do
+		local Kind = type(Value)
+		if Kind == "table" then
+			New[Key] = {}
+		elseif Kind == "boolean" then
+			New[Key] = false
+		elseif Kind == "string" and Key:find("Color$") then
+			New[Key] = Value
+		end
+	end
+	New.name = TAB_NAME
+	New.addons[AddonName] = true
+	if New.tabColor then New.tabColor = TAB_COLOUR end
+	if New.notificationColor then New.notificationColor = TAB_COLOUR end
+	table.insert(Tabs, New)
+	-- Chattynator draws its tabs again when a filter is added or taken away.
+	local function Accept() return true end
+	API.AddFilter(Accept, 1, #Tabs)
+	API.RemoveFilter(Accept, 1, #Tabs)
+	return true
+end
+
+---------------------------------------------------------------------------------------------------------------------
+-- The Spam tab in the game's own chat windows, which most other chat addons keep and restyle.
+
+local function WindowCount()
+	local Limits = _G.Constants and _G.Constants.ChatFrameConstants
+	return (Limits and Limits.MaxChatWindows) or _G.NUM_CHAT_WINDOWS or 10
+end
+
+-- The chat window named TAB_NAME that is on screen as a tab or a window of its own.
+local function GameTab()
+	local Info = _G.GetChatWindowInfo
+	if not Info then return end
+	for Index = 1, WindowCount() do
+		local Chat = _G["ChatFrame" .. Index]
+		if Chat and Chat.AddMessage and IsTabName((Info(Index))) and (Chat.isDocked or (Chat.IsShown and Chat:IsShown())) then
+			return Chat
+		end
+	end
+end
+
+-- Asks for the tab through the game's stored chat window settings only: a free window gets the name, nothing to
+-- listen to and a place at the end of the tab row, and the game builds the tab itself at the next reload or login.
+-- Opening the window from addon code would show it at once, but would leave the chat frames marked as changed by an
+-- addon until the next reload.
+local function AskGameTab()
+	local Info, SetName, SetShown, SetDocked = _G.GetChatWindowInfo, _G.SetChatWindowName, _G.SetChatWindowShown, _G.SetChatWindowDocked
+	if not Info or not SetName or not SetShown or not SetDocked then return false end
+	local Reserved = (C_ChatInfo and C_ChatInfo.GetNumReservedChatWindows and C_ChatInfo.GetNumReservedChatWindows()) or 3
+	local Builtin = _G.IsBuiltinChatWindow -- the game's own windows, which have no Close in their menu
+	local Free, Docked = nil, 0
+	for Index = 1, WindowCount() do
+		local Chat = _G["ChatFrame" .. Index]
+		local _, _, _, _, _, _, Shown, _, DockIndex = Info(Index)
+		if type(DockIndex) == "number" and DockIndex > Docked then Docked = DockIndex end
+		if not Free and Index > Reserved and Chat and not Shown and not DockIndex and not Chat.isDocked
+			and not (Builtin and Builtin(Chat)) then
+			Free = Index
+		end
+	end
+	if not Free then return false end
+	if _G.GetChatWindowMessages and _G.RemoveChatWindowMessages then
+		for _, Group in ipairs({ _G.GetChatWindowMessages(Free) }) do _G.RemoveChatWindowMessages(Free, Group) end
+	end
+	if _G.GetChatWindowChannels and _G.RemoveChatWindowChannel then
+		local Channels = { _G.GetChatWindowChannels(Free) } -- name, zone, name, zone, ...
+		for Index = 1, #Channels, 2 do _G.RemoveChatWindowChannel(Free, Channels[Index]) end
+	end
+	-- The look the game gives a window made with Create New Window.
+	local Colour, Alpha = _G.DEFAULT_CHATFRAME_COLOR, _G.DEFAULT_CHATFRAME_ALPHA
+	if _G.SetChatWindowColor and type(Colour) == "table" then _G.SetChatWindowColor(Free, Colour.r, Colour.g, Colour.b) end
+	if _G.SetChatWindowAlpha and Alpha then _G.SetChatWindowAlpha(Free, Alpha) end
+	if _G.SetChatWindowLocked then _G.SetChatWindowLocked(Free, false) end
+	-- Text size and "non-interactive" as the main chat window has them.  A docked tab that differs in the second
+	-- makes the game switch that setting off for every tab.
+	local _, Size, _, _, _, _, _, _, _, Still = Info(1)
+	if _G.SetChatWindowSize and type(Size) == "number" and Size > 0 then _G.SetChatWindowSize(Free, Size) end
+	if _G.SetChatWindowUninteractable then _G.SetChatWindowUninteractable(Free, Still and true or false) end
+	SetName(Free, TAB_NAME)
+	SetShown(Free, true)
+	SetDocked(Free, math.max(Docked, 1) + 1) -- place 1 is the main chat window's
+	return true
+end
+
+-- The game's own time stamp, which it only puts on chat it prints itself.
+local function Stamp()
+	local Format = _G.GetCVar and _G.GetCVar("showTimestamps")
+	local Better = (_G.TimeUtil and _G.TimeUtil.BetterDate) or _G.BetterDate
+	if type(Format) ~= "string" or Format == "" or Format == "none" or not Better then return "" end
+	return Better(Format, time())
+end
+
+---------------------------------------------------------------------------------------------------------------------
+-- The game's own dialog box, for the few things worth interrupting the player for.
+
+local function Popup(Name, Text, Fields)
+	local Dialogs, Show = _G.StaticPopupDialogs, _G.StaticPopup_Show
+	if type(Dialogs) ~= "table" or not Show then
+		print("Spam Folder: " .. (Text:gsub("\n+", "  ")))
+		return
+	end
+	local Dialog = { text = Text, button1 = _G.OKAY or "Okay", timeout = 0, whileDead = true, hideOnEscape = true }
+	for Key, Value in pairs(Fields or {}) do Dialog[Key] = Value end
+	Dialogs[Name] = Dialog
+	Show(Name)
+end
+
+local RELOAD = {
+	button1 = "Reload now", button2 = "Later",
+	OnAccept = function()
+		if _G.ReloadUI then _G.ReloadUI() end
+	end,
+}
+
+---------------------------------------------------------------------------------------------------------------------
+
+local function HasTab()
+	if ChattyAPI() then return ChattyTab() ~= nil end
+	return GameTab() ~= nil
+end
+
+-- Adds the tab where it is missing.  Without Force only once per character (per Chattynator profile), so a tab the
+-- player closed stays closed.
+local Waiting, Asked
+local function EnsureTab(Force)
+	if not DB or not DB.list then return false end
+	local Key, Tally = "game", CharDB
+	if ChattyAPI() then
+		local _, Profile = ChattyTabList()
+		Key, Tally = "chattynator:" .. tostring(Profile), DB.madeTabs
+	end
+	if HasTab() then
+		Tally[Key] = true
+		return true
+	end
+	if Asked or (Tally[Key] and not Force) then return false end
+	if _G.InCombatLockdown and _G.InCombatLockdown() then
+		Waiting = Force and "force" or "once"
+		Frame:RegisterEvent("PLAYER_REGEN_ENABLED")
+		return false
+	end
+	if ChattyAPI() then
+		local Ok, Done = pcall(MakeChattyTab)
+		if Ok and Done and HasTab() then
+			Tally[Key] = true
+			print("Spam Folder: the lines it hides are listed in the new chat tab named " .. TAB_NAME .. ".")
+			return true
+		end
+		if Force then
+			print("Spam Folder: could not add the chat tab named " .. TAB_NAME .. " to Chattynator.  Add a tab with that name"
+				.. " yourself, leave every message type off in it and tick the addon " .. AddonName .. ".")
+		end
+		return false
+	end
+	local Ok, Done = pcall(AskGameTab)
+	if not (Ok and Done) and Force then
+		print("Spam Folder: no chat window is free for the tab named " .. TAB_NAME .. ".  Close a chat tab you do not need"
+			.. " and try again.")
+	end
+	if Ok and Done then
+		Tally[Key] = true
+		Asked = true
+		print("Spam Folder: the lines it hides will be listed in a chat tab named " .. TAB_NAME
+			.. ".  The tab appears after /reload or at your next login.")
+		-- At the first login the introduction offers the reload.
+		if DB.welcomed then Popup("SPAMFOLDER_RELOAD", "Spam Folder set up the chat tab named " .. TAB_NAME .. ".  It appears after a reload.", RELOAD) end
+	end
+	return false
+end
+
+-- The hidden line as chat would have shown it, with the colour of its chat type.  The name carries the link the game
+-- puts on it, line number included, so its right-click menu works as it does on the line itself.
+local function Describe(Event, Message, Sender, ChannelName, ChannelIndex, GUID, LineID)
+	Sender = type(Sender) == "string" and Sender or "?"
+	local Kind = Event:sub(10)
+	local Name = Short(Sender)
+	if Kind ~= "EMOTE" then Name = "[" .. Name .. "]" end -- the game writes an emote's name without brackets
+	local Class = type(GUID) == "string" and _G.GetPlayerInfoByGUID and select(2, _G.GetPlayerInfoByGUID(GUID))
+	local Colour = Class and _G.RAID_CLASS_COLORS and _G.RAID_CLASS_COLORS[Class]
+	if Colour and Colour.colorStr then Name = "|c" .. Colour.colorStr .. Name .. "|r" end
+	Message = WithIcons(Message)
+	Name = ("|Hplayer:%s:%s:%s:%s|h%s|h"):format(Sender, tostring(LineID or 0), Kind,
+		Kind == "CHANNEL" and tostring(ChannelIndex or "") or "", Name)
+	local Types = _G.ChatTypeInfo
+	local Info = Types and (Kind == "CHANNEL" and Types["CHANNEL" .. tostring(ChannelIndex)] or Types[Kind])
+	local Line
+	if Kind == "CHANNEL" then
+		Line = "[" .. tostring(ChannelName) .. "] " .. Name .. ": " .. Message
+	elseif Kind == "YELL" then
+		Line = Name .. " yells: " .. Message
+	elseif Kind == "SAY" then
+		Line = Name .. " says: " .. Message
+	else
+		Line = Name .. " " .. Message
+	end
+	if type(Info) ~= "table" then return Line end
+	return Line, Info.r, Info.g, Info.b
+end
+
+-- The grey words after a listed line: how often the player has sent it since login, and whether it is on the list.
+local function Note(Chosen, Count)
+	local Words
+	if Chosen and Count > 1 then
+		Words = "on your list, sent " .. Count .. " times"
+	elseif Chosen then
+		Words = "on your list"
+	else
+		Words = "sent " .. Count .. " times"
+	end
+	return " |c" .. NOTE_COLOUR .. "(" .. Words .. ")|r"
+end
+
+local function ToSpamTab(Line, R, G, B)
+	if not DB or not DB.list then return end
+	local API, WindowIndex, TabIndex = ChattyTab()
+	if API then
+		-- Chattynator names the sending addon from its caller, so the call sits in a function of this file.
+		pcall(function()
+			API.AddMessageToWindowAndTab(WindowIndex, TabIndex, Line, R, G, B)
+		end)
+		return
+	end
+	if ChattyAPI() then return end -- Chattynator without the tab: the game's own windows are not on screen
+	local Chat = GameTab()
+	if Chat then Chat:AddMessage(Stamp() .. Line, R, G, B) end
+end
+
+---------------------------------------------------------------------------------------------------------------------
+-- The folder: one record per player and line that was hidden, kept between sessions for as long as the player set.
+-- A record with "always" set is a line the player chose: it stays hidden, and is kept, until they take it off.
+
+local function Changed()
+	if NS.RecordsChanged then NS.RecordsChanged() end
+end
+
+local function KeepSeconds()
+	return math.max(0, tonumber(DB.keep) or Defaults.keep) * 86400
+end
+
+-- Drops what is older than the player wants to keep, and the oldest lines when there are too many.
+local function Prune(AtLogin)
+	local Now, Keep = time(), KeepSeconds()
+	local Count, Loose = 0, {}
+	for Key, Record in pairs(DB.records) do
+		local Stale = type(Key) ~= "string" or type(Record) ~= "table" or type(Record.text) ~= "string"
+			or type(Record.name) ~= "string"
+		if not Stale and type(Record.where) ~= "string" then Record.where = "" end
+		if not Stale and not Record.always then
+			if Keep == 0 then
+				Stale = AtLogin
+			else
+				Stale = Now - (tonumber(Record.last) or 0) > Keep
+			end
+		end
+		if Stale then
+			DB.records[Key] = nil
+		else
+			Count = Count + 1
+			if not Record.always then Loose[#Loose + 1] = Key end
+		end
+	end
+	if #Loose > MAX_RECORDS then
+		table.sort(Loose, function(A, B) return (tonumber(DB.records[A].last) or 0) < (tonumber(DB.records[B].last) or 0) end)
+		for Index = 1, #Loose - MAX_RECORDS do
+			DB.records[Loose[Index]] = nil
+			Count = Count - 1
+		end
+	end
+	RecordCount = Count
+end
+
+-- Notes a hidden line in the folder.
+local function File(Key, Sender, Message, Place)
+	local Now = time()
+	local Record = DB.records[Key]
+	if not Record then
+		Record = { first = Now, hidden = 0 }
+		DB.records[Key] = Record
+		RecordCount = RecordCount + 1
+	end
+	Record.name, Record.text, Record.where, Record.last = type(Sender) == "string" and Sender or "?", Message, Place, Now
+	Record.hidden = (tonumber(Record.hidden) or 0) + 1
+	if RecordCount > MAX_RECORDS + MAX_CHOSEN + 100 then Prune() end
+	Changed()
+end
+
+local function Filter(_, Event, Message, Sender, _, ChannelName, _, Flag, _, ChannelIndex, BaseName, _, LineID, GUID)
+	if not DB or not DB.enabled or not DB[SWITCH[Event]] then return false end
+	if not Readable(Message, Sender, ChannelName, Flag, ChannelIndex, BaseName, LineID, GUID) then return false end
+	if type(Message) ~= "string" or type(LineID) ~= "number" or LineID == 0 then return false end
+	local Known = Lines[LineID]
+	if Known then return Known.hide end
+	if Flag == "GM" or Flag == "DEV" or Mine(GUID) then return Remember(LineID, false) end
+	local Text = Normal(Message)
+	local Key = tostring(GUID or Sender) .. "\n" .. Text
+	local Record = DB.records[Key]
+	local Chosen = Record and Record.always and true or false
+	if not Chosen and #Text < MIN_LENGTH then return Remember(LineID, false, Key, Sender, Message) end
+	local Now, Span = GetTime(), Window()
+	local Last = ShownAt[Key]
+	local Count = (Sent[Key] or 0) + 1
+	Sent[Key] = Count
+	if Chosen or (Last and Now - Last < Span) then
+		Hidden = Hidden + 1
+		local Place = PLACES[Event:sub(10)]
+		if not Place then Place = (type(BaseName) == "string" and BaseName ~= "" and BaseName) or tostring(ChannelName or "") end
+		File(Key, Sender, Message, Place)
+		local Line, R, G, B = Describe(Event, Message, Sender, ChannelName, ChannelIndex, GUID, LineID)
+		Line = Line .. Note(Chosen, Count)
+		-- After the chat window has finished with the line that is being hidden.
+		if C_Timer and C_Timer.After then
+			C_Timer.After(0, function() ToSpamTab(Line, R, G, B) end)
+		else
+			ToSpamTab(Line, R, G, B)
+		end
+		return Remember(LineID, true, Key, Sender, Message)
+	end
+	if not Last then
+		Keys = Keys + 1
+		if Keys > SweepAt then
+			-- Forget the lines whose time is over.  When far too many are left, also those shown longest ago.
+			local Limit = Span
+			repeat
+				for Old, When in pairs(ShownAt) do
+					if Now - When >= Limit then
+						ShownAt[Old], Sent[Old] = nil, nil
+						Keys = Keys - 1
+					end
+				end
+				Limit = Limit / 2
+			until Keys <= MAX_KEYS * 4 or Limit < 60
+			SweepAt = math.max(MAX_KEYS, Keys + MAX_KEYS / 4)
+		end
+	end
+	ShownAt[Key] = Now
+	return Remember(LineID, false, Key, Sender, Message)
+end
+
+-- Forgets which lines were shown, so every line is shown once more.
+local function Forget()
+	ShownAt, Sent, Keys, SweepAt = {}, {}, 0, MAX_KEYS
+end
+
+---------------------------------------------------------------------------------------------------------------------
+-- The player's own list: lines of one player that stay hidden however much time passes.
+
+local function ChosenCount()
+	local Count = 0
+	for _, Record in pairs(DB.records) do
+		if Record.always then Count = Count + 1 end
+	end
+	return Count
+end
+
+-- A line that is no longer chosen stays in the folder only if it was ever hidden.
+local function Unchoose(Key, Record)
+	Record.always, Record.chosen = nil, nil
+	if (tonumber(Record.hidden) or 0) == 0 then
+		DB.records[Key] = nil
+		RecordCount = RecordCount - 1
+	end
+end
+
+-- Puts a line on the player's list or takes it off.  Line is what Remember kept of a chat line; it is needed for a
+-- line that is not in the folder yet.
+local function Choose(Key, On, Line)
+	local Record = DB.records[Key]
+	if not On then
+		if Record then Unchoose(Key, Record) end
+		Changed()
+		return
+	end
+	if not Record then
+		if not Line then return end
+		local Now = time()
+		Record = { name = Line.sender, text = Line.text, where = "", first = Now, last = Now, hidden = 0 }
+		DB.records[Key] = Record
+		RecordCount = RecordCount + 1
+	end
+	Record.always, Record.chosen = true, time()
+	local Count, OldestKey, Oldest = 0, nil, nil
+	for Other, Entry in pairs(DB.records) do
+		if Entry.always then
+			Count = Count + 1
+			local When = tonumber(Entry.chosen) or 0
+			if Other ~= Key and (not Oldest or When < Oldest) then OldestKey, Oldest = Other, When end
+		end
+	end
+	if Count > MAX_CHOSEN and OldestKey then Unchoose(OldestKey, DB.records[OldestKey]) end
+	Changed()
+end
+
+local function ClearChosen()
+	local Count = 0
+	for Key, Record in pairs(DB.records) do
+		if Record.always then
+			Count = Count + 1
+			Unchoose(Key, Record)
+		end
+	end
+	Changed()
+	return ("Spam Folder: your list of always hidden lines is empty now (it had %d)."):format(Count)
+end
+
+-- Takes everything out of the folder except the lines the player chose.  Returns how many lines went.
+local function EmptyFolder()
+	local Count = 0
+	for Key, Record in pairs(DB.records) do
+		if not Record.always then
+			DB.records[Key] = nil
+			Count = Count + 1
+		end
+	end
+	RecordCount = RecordCount - Count
+	Changed()
+	return Count
+end
+
+local function KeepLabel()
+	local Days = tonumber(DB.keep) or Defaults.keep
+	for _, Choice in ipairs(KEEP_CHOICES) do
+		if Choice[1] == Days then return Choice[2]:lower() end
+	end
+	return Days .. " days"
+end
+
+-- The start of a chat line as plain text, for a menu entry.
+local function Preview(Text)
+	Text = Text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("|H.-|h(.-)|h", "%1"):gsub("|T.-|t", ""):gsub("|A.-|a", "")
+	Text = strtrim(Text)
+	if #Text <= PREVIEW_LENGTH then return Text end
+	local Cut = PREVIEW_LENGTH
+	while Cut > 1 do -- not in the middle of a letter that takes several bytes
+		local Byte = Text:byte(Cut + 1)
+		if Byte < 128 or Byte >= 192 then break end
+		Cut = Cut - 1
+	end
+	return Text:sub(1, Cut) .. "..."
+end
+
+-- A chat line the addon no longer remembers, such as one from before a reload, asked back from the game.
+local RECALLED = { CHANNEL = "channels", SAY = "say", YELL = "yell" }
+local function Recall(LineID, ChatType)
+	local Info = C_ChatInfo
+	if not LineID or not Readable(ChatType) or type(ChatType) ~= "string" or not DB[RECALLED[ChatType] or ""] then return end
+	if not Info or not Info.GetChatLineText or not Info.GetChatLineSenderGUID or not Info.GetChatLineSenderName then return end
+	local Ok, Text, GUID, Name = pcall(function()
+		return Info.GetChatLineText(LineID), Info.GetChatLineSenderGUID(LineID), Info.GetChatLineSenderName(LineID)
+	end)
+	if not Ok or not Readable(Text, GUID, Name) then return end
+	if type(Text) ~= "string" or Text == "" or type(GUID) ~= "string" or type(Name) ~= "string" or Mine(GUID) then return end
+	return { key = GUID .. "\n" .. Normal(Text), sender = Name, text = Text }
+end
+
+-- The menu of a player's name in chat.  The game hands over the number of the chat line the name was clicked on.
+local function AddMenuEntries(_, Root, Context)
+	pcall(function()
+		if not DB or not DB.enabled or type(Context) ~= "table" or not Readable(Context.lineID, Context.name) then return end
+		local LineID = tonumber(Context.lineID)
+		local Line = Lines[LineID or 0] or Recall(LineID, Context.chatType)
+		if not Line or not Line.key or type(Context.name) ~= "string" or type(Line.sender) ~= "string" then return end
+		if Context.name ~= Line.sender and Short(Context.name) ~= Short(Line.sender) then return end
+		local Key, Words = Line.key, '"' .. Preview(Line.text) .. '" from ' .. Short(Line.sender)
+		Root:CreateDivider()
+		Root:CreateTitle("Spam Folder")
+		local Record = DB.records[Key]
+		if Record and Record.always then
+			Root:CreateButton("Stop hiding: " .. Preview(Line.text), function()
+				Choose(Key, false)
+				print("Spam Folder: " .. Words .. " is no longer always hidden.")
+			end)
+		else
+			Root:CreateButton("Always hide: " .. Preview(Line.text), function()
+				Choose(Key, true, Line)
+				print("Spam Folder: " .. Words .. " is always hidden from now on.")
+			end)
+		end
+	end)
+end
+
+---------------------------------------------------------------------------------------------------------------------
+-- Settings are changed through the game's settings page when it knows them, so an open page shows the new value.
+
+local Bound, OnChange, Category = {}, {}, nil
+
+local function Set(Key, Value)
+	local Setting = Bound[Key]
+	if Setting and Setting.SetValue then pcall(Setting.SetValue, Setting, Value) end
+	if DB[Key] ~= Value then
+		DB[Key] = Value
+		if OnChange[Key] then OnChange[Key](Value) end
+	end
+end
+
+local function OpenOptions()
+	if _G.InCombatLockdown and _G.InCombatLockdown() then
+		print("Spam Folder: the options cannot be opened during a fight.")
+		return
+	end
+	local S = _G.Settings
+	if Category and Category.GetID and type(S) == "table" and S.OpenToCategory then S.OpenToCategory(Category:GetID()) end
+end
+
+---------------------------------------------------------------------------------------------------------------------
+-- The minimap button.  Drawn the way the game draws its own round minimap buttons, a child of the minimap with a
+-- name, so addons that collect or restyle minimap buttons find it.
+
+local Button
+
+local function ShowTip(Owner)
+	local Tip = _G.GameTooltip
+	if not Tip or not DB then return end
+	Tip:SetOwner(Owner, "ANCHOR_LEFT")
+	Tip:SetText("Spam Folder")
+	if DB.enabled then
+		Tip:AddLine(("On.  Hidden since login: %d of %d lines."):format(Hidden, Judged), 1, 1, 1)
+	else
+		Tip:AddLine("Off.  Nothing is hidden.", 1, 1, 1)
+	end
+	Tip:AddLine("In the folder: " .. HowMany(RecordCount) .. ".", 1, 1, 1)
+	Tip:AddLine("Click: open the folder")
+	Tip:AddLine("Right-click: options")
+	Tip:AddLine("Drag: move this button")
+	Tip:Show()
+end
+
+local function Clicked(MouseButton)
+	if not DB then return end
+	if MouseButton == "RightButton" then
+		OpenOptions()
+	elseif NS.ToggleFolder then
+		NS.ToggleFolder()
+	end
+end
+
+local function PlaceButton()
+	local Map = _G.Minimap
+	if not Button or not Map then return end
+	local Angle = math.rad(tonumber(DB.buttonAngle) or BUTTON_ANGLE)
+	local X, Y = math.cos(Angle), math.sin(Angle)
+	local Shape = _G.GetMinimapShape and _G.GetMinimapShape()
+	if Shape and Shape ~= "ROUND" then -- a square minimap: along its edge
+		local Longest = math.max(math.abs(X), math.abs(Y))
+		X, Y = X / Longest, Y / Longest
+	end
+	local Reach = Map:GetWidth() / 2 + 5
+	Button:ClearAllPoints()
+	Button:SetPoint("CENTER", Map, "CENTER", X * Reach, Y * Reach)
+end
+
+local function Dragging()
+	local Map = _G.Minimap
+	local X, Y = Map:GetCenter()
+	local Scale = Map:GetEffectiveScale()
+	local CursorX, CursorY = GetCursorPosition()
+	if not X or not Scale or Scale == 0 then return end
+	DB.buttonAngle = math.floor(math.deg(math.atan2(CursorY / Scale - Y, CursorX / Scale - X)) % 360 + 0.5)
+	PlaceButton()
+end
+
+local function UpdateButton()
+	if not DB then return end
+	if not DB.button then
+		if Button then Button:Hide() end
+		return
+	end
+	if not Button then
+		if not _G.Minimap then return end
+		Button = CreateFrame("Button", "SpamFolderMinimapButton", _G.Minimap)
+		Button:SetSize(31, 31)
+		Button:SetFrameStrata("MEDIUM")
+		Button:SetFrameLevel(8)
+		Button:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+		Button:RegisterForDrag("LeftButton")
+		Button:SetHighlightTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight")
+		local Back = Button:CreateTexture(nil, "BACKGROUND")
+		Back:SetTexture("Interface\\Minimap\\UI-Minimap-Background")
+		Back:SetSize(24, 24)
+		Back:SetPoint("CENTER")
+		local Icon = Button:CreateTexture(nil, "ARTWORK")
+		Icon:SetTexture(ICON)
+		Icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+		Icon:SetSize(18, 18)
+		Icon:SetPoint("CENTER")
+		Button.icon = Icon
+		local Border = Button:CreateTexture(nil, "OVERLAY")
+		Border:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
+		Border:SetSize(52, 52)
+		Border:SetPoint("TOPLEFT")
+		Button:SetScript("OnClick", function(_, MouseButton) Clicked(MouseButton) end)
+		Button:SetScript("OnEnter", ShowTip)
+		Button:SetScript("OnLeave", function() if _G.GameTooltip then _G.GameTooltip:Hide() end end)
+		Button:SetScript("OnDragStart", function(self) self:SetScript("OnUpdate", Dragging) end)
+		Button:SetScript("OnDragStop", function(self) self:SetScript("OnUpdate", nil) end)
+		PlaceButton()
+	end
+	if Button.icon.SetDesaturated then Button.icon:SetDesaturated(not DB.enabled) end
+	Button:Show()
+end
+
+-- The game's own list of addons at the minimap (named in the TOC): same clicks as the minimap button.
+function SpamFolder_AddonCompartmentClick(_, MouseButton)
+	Clicked(MouseButton)
+end
+
+OnChange.enabled = UpdateButton
+OnChange.button = UpdateButton
+OnChange.keep = function()
+	Prune()
+	Changed()
+end
+OnChange.list = function(Value)
+	if Value then EnsureTab(true) end
+end
+
+---------------------------------------------------------------------------------------------------------------------
+
+local function Status()
+	if not DB then return "Spam Folder: not loaded yet." end
+	local Where
+	if not DB.list then
+		Where = "They are not listed anywhere (the option is off)."
+	elseif HasTab() then
+		Where = "They are listed in the chat tab named " .. TAB_NAME .. "."
+	elseif Asked then
+		Where = "The chat tab named " .. TAB_NAME .. " that lists them appears after /reload or at your next login."
+	elseif ChattyAPI() then
+		Where = "There is no chat tab named " .. TAB_NAME .. ".  /spamfolder tab adds it; or add a Chattynator tab with that"
+			.. " name yourself, leave every message type off in it and tick the addon " .. AddonName .. "."
+	else
+		Where = "There is no chat tab named " .. TAB_NAME .. ".  /spamfolder tab asks for it; or right-click a chat tab,"
+			.. " choose Create New Window and give it that name."
+	end
+	local Skipped = {}
+	for _, Pair in ipairs(SWITCH_NAMES) do
+		if not DB[Pair[1]] then Skipped[#Skipped + 1] = Pair[2] end
+	end
+	local Extra = ""
+	if #Skipped > 0 then Extra = "  Not looked at: " .. table.concat(Skipped, ", ") .. "." end
+	local Chosen = ChosenCount()
+	if Chosen > 0 then Extra = Extra .. ("  Lines you chose to always hide: %d (/spamfolder clear empties that list)."):format(Chosen) end
+	return ("Spam Folder: %s.  A repeated line stays hidden for %d minutes.  Hidden since login: %d of %d lines.%s  %s  "
+		.. "The folder holds %s and keeps them %s.  /spamfolder opens it; /spamfolder on, off, <minutes>, reset, tab,"
+		.. " clear, minimap; or Settings > AddOns > Spam Folder."):format(
+		DB.enabled and "on" or "off", Window() / 60, Hidden, Judged, Extra, Where, HowMany(RecordCount),
+		(tonumber(DB.keep) or Defaults.keep) == 0 and "until you log out" or ("for " .. KeepLabel()))
+end
+
+---------------------------------------------------------------------------------------------------------------------
+-- The introduction shown once, and where to send ideas and bug reports.
+
+local function Meta(Field)
+	local Get = (C_AddOns and C_AddOns.GetAddOnMetadata) or _G.GetAddOnMetadata
+	local Value = Get and Get(AddonName, Field)
+	return type(Value) == "string" and Value or ""
+end
+
+local function Welcome()
+	DB.welcomed = true
+	local Listed = (Asked or HasTab()) and (" and listed in the chat tab named " .. TAB_NAME) or ""
+	local Text = "Spam Folder is on.\n\nWhen a player repeats a chat line, the repeat is hidden" .. Listed
+		.. ".  Nothing is hidden the first time it is said.\n\nClick the minimap button to open the folder with"
+		.. " everything that was hidden, to read, search and sort.  Right-click a player's name in chat to always hide one"
+		.. " of their lines.\n\nOptions: right-click the minimap button, or Settings > AddOns > Spam Folder."
+	if Asked then
+		Popup("SPAMFOLDER_WELCOME", Text .. "\n\nThe " .. TAB_NAME .. " tab appears after a reload.", RELOAD)
+	else
+		Popup("SPAMFOLDER_WELCOME", Text)
+	end
+end
+
+-- Not in the middle of a fight.
+local Greeting
+local function Greet()
+	if not DB or DB.welcomed then return end
+	if _G.InCombatLockdown and _G.InCombatLockdown() then
+		Greeting = true
+		Frame:RegisterEvent("PLAYER_REGEN_ENABLED")
+		return
+	end
+	Welcome()
+end
+
+local function Feedback()
+	local Address = Meta("X-Website")
+	Popup("SPAMFOLDER_FEEDBACK", "Ideas and bug reports for Spam Folder " .. Meta("Version") .. " are welcome on its page:\n"
+		.. Address .. "\n\nThe address is in the box below.  Copy it with Ctrl+C and open it in your browser.", {
+		hasEditBox = true, editBoxWidth = 320,
+		OnShow = function(self)
+			local Box = (self.GetEditBox and self:GetEditBox()) or self.EditBox or self.editBox
+			if Box then
+				Box:SetText(Address)
+				Box:HighlightText()
+				Box:SetFocus()
+			end
+		end,
+		EditBoxOnEscapePressed = _G.StaticPopup_StandardEditBoxOnEscapePressed,
+	})
+end
+
+-- What the folder window (Folder.lua) uses.
+NS.Short, NS.Lines, NS.OpenOptions, NS.KeepLabel, NS.WithIcons = Short, HowMany, OpenOptions, KeepLabel, WithIcons
+function NS.Saved() return DB end
+function NS.SetAlways(Key, On)
+	if DB then Choose(Key, On) end
+end
+function NS.EmptyFolder()
+	local Count = 0
+	for _, Record in pairs(DB.records) do
+		if not Record.always then Count = Count + 1 end
+	end
+	if Count == 0 then return end
+	Popup("SPAMFOLDER_EMPTY", "Take " .. HowMany(Count) .. " out of the folder?  Lines you always hide stay.", {
+		button1 = _G.YES or "Yes", button2 = _G.NO or "No", OnAccept = function() EmptyFolder() end,
+	})
+end
+
+-- Brings the Spam tab back after the player closed it.  Returns what to tell the player, if anything.
+local function AddTabAgain()
+	local Had = HasTab()
+	if DB.list then
+		EnsureTab(true)
+	else
+		Set("list", true) -- switching the listing on asks for the tab
+	end
+	if Waiting then return "Spam Folder: the tab is added when the fight is over." end
+	if Had then return "Spam Folder: the chat tab named " .. TAB_NAME .. " is already there." end
+end
+
+local Registered
+local function RegisterOptions()
+	local S = _G.Settings
+	if Registered or not DB or type(S) ~= "table" or not S.RegisterVerticalLayoutCategory or not S.RegisterProxySetting
+		or not S.CreateCheckbox or not S.CreateSlider or not S.CreateSliderOptions or not S.RegisterAddOnCategory then
+		return
+	end
+	Registered = true
+	local Layout
+	Category, Layout = S.RegisterVerticalLayoutCategory("Spam Folder")
+	local MakeHeader, MakeButton = _G.CreateSettingsListSectionHeaderInitializer, _G.CreateSettingsButtonInitializer
+	local function Header(Text)
+		if Layout and Layout.AddInitializer and MakeHeader then Layout:AddInitializer(MakeHeader(Text)) end
+	end
+	local function ButtonRow(Title, ButtonText, Click, Tooltip)
+		if Layout and Layout.AddInitializer and MakeButton then
+			Layout:AddInitializer(MakeButton(Title, ButtonText, Click, Tooltip, true))
+		end
+	end
+	local function Proxy(Key, Kind, Title)
+		local Setting = S.RegisterProxySetting(Category, "SPAMFOLDER_" .. Key:upper(), Kind, Title, Defaults[Key],
+			function()
+				if DB[Key] ~= nil then return DB[Key] end
+				return Defaults[Key]
+			end,
+			function(Value)
+				DB[Key] = Value
+				if OnChange[Key] then OnChange[Key](Value) end
+			end)
+		Bound[Key] = Setting
+		return Setting
+	end
+	local function Checkbox(Key, Title, Tooltip)
+		S.CreateCheckbox(Category, Proxy(Key, S.VarType.Boolean, Title), Tooltip)
+	end
+
+	Header("Repeated lines")
+	Checkbox("enabled", "Hide repeated chat lines",
+		"A line is shown the first time.  When the same player sends exactly the same text again, it is hidden.  Lines"
+		.. " shorter than " .. MIN_LENGTH .. " characters, your own lines and those of your group are always shown.")
+	local Options = S.CreateSliderOptions(MIN_MINUTES, MAX_MINUTES, 5)
+	if MinimalSliderWithSteppersMixin and Options.SetLabelFormatter then
+		Options:SetLabelFormatter(MinimalSliderWithSteppersMixin.Label.Right)
+	end
+	S.CreateSlider(Category, Proxy("minutes", S.VarType.Number, "Minutes a repeat stays hidden"), Options,
+		"Counted from the last time the line was shown.  After that the line is shown once more and the count starts again.")
+	ButtonRow("Lines seen so far", "Forget them", function()
+			Forget()
+			print("Spam Folder: forgot the lines it has seen.  Every line is shown once more.")
+		end,
+		"Spam Folder forgets which lines it has already shown, so every line is shown one more time.  For when you are"
+		.. " looking for a port or a craft right now.  Same as /spamfolder reset.")
+
+	Header("Where repeats are hidden")
+	Checkbox("channels", "In channels", "General, Trade and every other numbered channel.")
+	Checkbox("say", "In /say", "What players near you say.")
+	Checkbox("yell", "In /yell", "What players in your area yell.")
+	Checkbox("emote", "In custom emotes", "Lines players write with /e or /me.")
+
+	Header("The " .. TAB_NAME .. " tab")
+	Checkbox("list", "List hidden lines in a chat tab named " .. TAB_NAME,
+		"The hidden lines go to a chat tab named " .. TAB_NAME .. ", which Spam Folder adds by itself, until you log out or"
+		.. " reload.  Each line says how often its player has sent it.  A tab you close stays closed.")
+	ButtonRow("A closed " .. TAB_NAME .. " tab", "Add it again", function()
+			local Told = AddTabAgain()
+			if Told then print(Told) end
+		end,
+		"Adds the chat tab named " .. TAB_NAME .. " again after you closed it.  Same as /spamfolder tab.")
+
+	Header("The folder")
+	if S.CreateDropdown and S.CreateControlTextContainer then
+		local function KeepOptions()
+			local Texts = S.CreateControlTextContainer()
+			for _, Choice in ipairs(KEEP_CHOICES) do Texts:Add(Choice[1], Choice[2]) end
+			return Texts:GetData()
+		end
+		S.CreateDropdown(Category, Proxy("keep", S.VarType.Number, "Keep hidden lines for"), KeepOptions,
+			"The folder lists every line that was hidden, with its player, where it was said, when, and how often.  It can"
+			.. " be searched and sorted.  Open it with a click on the minimap button or with /spamfolder.  Lines you always"
+			.. " hide are kept until you take them off.")
+	end
+
+	Header("Lines you chose yourself")
+	ButtonRow("Lines you always hide", "Empty the list", function() print(ClearChosen()) end,
+		"Right-click a player's name in chat and choose Always hide under Spam Folder: that line from that player then"
+		.. " stays hidden however much time passes.  The same menu on the line in the " .. TAB_NAME .. " tab takes it off"
+		.. " the list again.  This button empties the whole list.  Same as /spamfolder clear.")
+
+	Header("Minimap button")
+	Checkbox("button", "Show the minimap button",
+		"Click the button to open the folder, right-click it for these options, drag it to move it.  Spam Folder is also"
+		.. " in the game's own list of addons at the minimap.  Same as /spamfolder minimap.")
+
+	Header("Help")
+	ButtonRow("Short introduction", "Show it", Welcome, "The introduction that was shown when Spam Folder was first used.")
+	ButtonRow("Ideas and bug reports", "Show the address", Feedback,
+		"Shows the address of Spam Folder's page, ready to copy, where ideas and bug reports are welcome.")
+	S.RegisterAddOnCategory(Category)
+end
+
+Frame:RegisterEvent("ADDON_LOADED")
+Frame:RegisterEvent("PLAYER_LOGIN")
+Frame:RegisterEvent("PLAYER_ENTERING_WORLD")
+Frame:SetScript("OnEvent", function(_, Event, Name)
+	if Event == "PLAYER_ENTERING_WORLD" then
+		-- Name is the event's first value here: true when the player logged in, false after a reload or a loading screen.
+		Frame:UnregisterEvent("PLAYER_ENTERING_WORLD")
+		if Name == true and DB then
+			Prune(true)
+			Changed()
+		end
+		return
+	end
+	if Event == "PLAYER_LOGIN" then
+		RegisterOptions()
+		UpdateButton()
+		-- Once the chat windows, the game's own or a chat addon's, have been set up.
+		if C_Timer and C_Timer.After then
+			C_Timer.After(3, function()
+				EnsureTab(false)
+				Greet()
+			end)
+		end
+		return
+	end
+	if Event == "PLAYER_REGEN_ENABLED" then
+		Frame:UnregisterEvent("PLAYER_REGEN_ENABLED")
+		if Waiting then
+			local Force = Waiting == "force"
+			Waiting = nil
+			EnsureTab(Force)
+		end
+		if Greeting then
+			Greeting = nil
+			Greet()
+		end
+		return
+	end
+	if Name ~= AddonName or DB then return end
+	if type(SpamFolderDB) ~= "table" then SpamFolderDB = {} end
+	if type(SpamFolderCharDB) ~= "table" then SpamFolderCharDB = {} end
+	DB, CharDB = SpamFolderDB, SpamFolderCharDB
+	for Key, Value in pairs(Defaults) do
+		if type(DB[Key]) ~= type(Value) then DB[Key] = Value end
+	end
+	if type(DB.madeTabs) ~= "table" then DB.madeTabs = {} end
+	if type(DB.records) ~= "table" then DB.records = {} end
+	Prune()
+	local Add = (ChatFrameUtil and ChatFrameUtil.AddMessageEventFilter) or _G.ChatFrame_AddMessageEventFilter
+	if Add then
+		for _, ChatEvent in ipairs(EVENTS) do Add(ChatEvent, Filter) end
+	end
+	-- "FRIEND" is the menu the game opens for a name clicked in chat.
+	if _G.Menu and _G.Menu.ModifyMenu then pcall(_G.Menu.ModifyMenu, "MENU_UNIT_FRIEND", AddMenuEntries) end
+end)
+
+SLASH_SPAMFOLDER1 = "/spamfolder"
+SlashCmdList.SPAMFOLDER = function(Message)
+	Message = strtrim(Message or ""):lower()
+	if not DB then
+		print(Status())
+		return
+	end
+	if Message == "" and NS.ToggleFolder then
+		NS.ToggleFolder()
+		return
+	end
+	if Message == "on" or Message == "off" then
+		Set("enabled", Message == "on")
+	elseif Message == "tab" then
+		local Told = AddTabAgain()
+		if Waiting then
+			print(Told)
+			return
+		end
+	elseif Message == "reset" then
+		Forget()
+		print("Spam Folder: forgot the lines it has seen.  Every line is shown once more.")
+		return
+	elseif Message == "clear" then
+		print(ClearChosen())
+		return
+	elseif Message == "minimap" then
+		Set("button", not DB.button)
+		print("Spam Folder: the minimap button is " .. (DB.button and "shown." or "hidden."))
+		return
+	elseif tonumber(Message) then
+		Set("minutes", math.max(MIN_MINUTES, math.min(MAX_MINUTES, math.floor(tonumber(Message)))))
+	end
+	print(Status())
+end

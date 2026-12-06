@@ -1,0 +1,295 @@
+-- Spam Folder: the window that lists what was hidden, to read, search and sort.  Built from the game's own window,
+-- search box, list and button parts the first time it is opened.
+local _, NS = ...
+
+local WIDTH, HEIGHT, ROW_HEIGHT = 820, 440, 20
+local LIST_WIDTH = WIDTH - 36 -- between the left edge of the list and its scroll bar
+-- The column named "text" takes the room the others leave.
+local COLUMNS = {
+	{ key = "last", title = "Last hidden", width = 92, descending = true },
+	{ key = "name", title = "Player", width = 110 },
+	{ key = "where", title = "Where", width = 84 },
+	{ key = "text", title = "Line" },
+	{ key = "hidden", title = "Hidden", width = 56, descending = true },
+	{ key = "always", title = "Always hide", width = 84, descending = true },
+}
+do
+	local Fixed = 0
+	for _, Column in ipairs(COLUMNS) do Fixed = Fixed + (Column.width or 0) end
+	local X = 0
+	for _, Column in ipairs(COLUMNS) do
+		Column.width = Column.width or (LIST_WIDTH - Fixed)
+		Column.x = X
+		X = X + Column.width
+	end
+end
+
+local Frame, List, Search, Only, Tally, Empty, Kept
+local Headers = {}
+local SortKey, Descending = "last", true
+local Pending
+
+local function When(Stamp)
+	Stamp = tonumber(Stamp)
+	if not Stamp or Stamp <= 0 then return "" end
+	if date("%Y%m%d", Stamp) == date("%Y%m%d") then return date("%H:%M", Stamp) end
+	return date("%d %b %H:%M", Stamp)
+end
+
+local function SortValue(Record)
+	if SortKey == "always" then return Record.always and 1 or 0 end
+	if SortKey == "last" or SortKey == "hidden" then return tonumber(Record[SortKey]) or 0 end
+	if SortKey == "name" then return NS.Short(Record.name):lower() end
+	return tostring(Record[SortKey] or ""):lower()
+end
+
+local function Before(A, B)
+	local X, Y = A.sort, B.sort
+	if X ~= Y then
+		if Descending then return X > Y end
+		return X < Y
+	end
+	local Last, Other = tonumber(A.record.last) or 0, tonumber(B.record.last) or 0
+	if Last ~= Other then return Last > Other end
+	return A.key < B.key
+end
+
+-- The words typed in the search box are looked for in the line, the player's name and the place.
+local function Matches(Key, Record, Query)
+	local Start = Key:find("\n", 1, true) or 0
+	return Key:find(Query, Start + 1, true) ~= nil
+		or Record.name:lower():find(Query, 1, true) ~= nil
+		or tostring(Record.where or ""):lower():find(Query, 1, true) ~= nil
+end
+
+local function Refresh()
+	Pending = nil
+	if not Frame or not Frame:IsShown() then return end
+	local Query = strtrim(Search:GetText() or ""):lower()
+	local Chosen = Only:GetChecked() and true or false
+	local Rows, Total = {}, 0
+	for Key, Record in pairs(NS.Saved().records) do
+		Total = Total + 1
+		if (not Chosen or Record.always) and (Query == "" or Matches(Key, Record, Query)) then
+			Rows[#Rows + 1] = { key = Key, record = Record, sort = SortValue(Record) }
+		end
+	end
+	table.sort(Rows, Before)
+	List:SetDataProvider(CreateDataProvider(Rows), ScrollBoxConstants and ScrollBoxConstants.RetainScrollPosition)
+	if #Rows == Total then
+		Tally:SetText(NS.Lines(Total))
+	else
+		Tally:SetText(#Rows .. " of " .. NS.Lines(Total))
+	end
+	if Total == 0 then
+		Empty:SetText("Nothing has been hidden yet.\nWhen a player repeats a chat line, the repeat is listed here.")
+	elseif #Rows == 0 then
+		Empty:SetText("No line in the folder matches.")
+	end
+	Empty:SetShown(#Rows == 0)
+	Kept:SetText("Lines are kept " .. (NS.Saved().keep == 0 and "until you log out" or ("for " .. NS.KeepLabel()))
+		.. ".  Lines you always hide are kept until you untick them.")
+	for _, Header in ipairs(Headers) do
+		local Mine = Header.key == SortKey
+		Header.arrow:SetShown(Mine)
+		if Mine then
+			if Descending then
+				Header.arrow:SetTexCoord(0, 0.5625, 0, 1)
+			else
+				Header.arrow:SetTexCoord(0, 0.5625, 1, 0)
+			end
+		end
+	end
+end
+
+-- Called by the addon when a line was added to the folder or changed: the open window follows, at most twice a second.
+function NS.RecordsChanged()
+	if Pending or not Frame or not Frame:IsShown() then return end
+	Pending = true
+	if C_Timer and C_Timer.After then
+		C_Timer.After(0.5, Refresh)
+	else
+		Refresh()
+	end
+end
+
+local function ShowRowTip(Row)
+	local Record, Tip = Row.record, GameTooltip
+	if not Record or not Tip then return end
+	Tip:SetOwner(Row, "ANCHOR_RIGHT")
+	Tip:SetText(NS.Short(Record.name) .. (Record.where and Record.where ~= "" and (" in " .. Record.where) or ""))
+	Tip:AddLine(NS.WithIcons(Record.text), 1, 1, 1, true)
+	Tip:AddLine(" ")
+	local Times = tonumber(Record.hidden) or 0
+	if Times > 0 then
+		Tip:AddLine(("Hidden %d %s, first on %s, last on %s."):format(Times, Times == 1 and "time" or "times",
+			date("%d %b %H:%M", tonumber(Record.first) or 0), date("%d %b %H:%M", tonumber(Record.last) or 0)), nil, nil, nil, true)
+	end
+	if Record.always then
+		Tip:AddLine("You chose to always hide this line of this player.", nil, nil, nil, true)
+	end
+	Tip:Show()
+end
+
+local function HideTip()
+	if GameTooltip then GameTooltip:Hide() end
+end
+
+-- One row of the list.  The game hands out the same row frames again while the list is scrolled.
+local function FillRow(Row, Data)
+	if not Row.cells then
+		Row.cells = {}
+		Row:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
+		for _, Column in ipairs(COLUMNS) do
+			if Column.key == "always" then
+				local Check = CreateFrame("CheckButton", nil, Row, "UICheckButtonTemplate")
+				Check:SetSize(22, 22)
+				Check:SetPoint("LEFT", Row, "LEFT", Column.x + 26, 0)
+				Check:SetScript("OnClick", function(self)
+					NS.SetAlways(Row.key, self:GetChecked() and true or false)
+				end)
+				Row.check = Check
+			else
+				local Cell = Row:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+				Cell:SetPoint("LEFT", Row, "LEFT", Column.x + 4, 0)
+				Cell:SetWidth(Column.width - 8)
+				Cell:SetJustifyH("LEFT")
+				Cell:SetWordWrap(false)
+				Row.cells[Column.key] = Cell
+			end
+		end
+		Row:SetScript("OnEnter", ShowRowTip)
+		Row:SetScript("OnLeave", HideTip)
+	end
+	local Record = Data.record
+	Row.key, Row.record = Data.key, Record
+	Row.cells.last:SetText(When(Record.last))
+	Row.cells.name:SetText(NS.Short(Record.name))
+	Row.cells.where:SetText(Record.where or "")
+	Row.cells.text:SetText(NS.WithIcons(Record.text))
+	Row.cells.hidden:SetText(tonumber(Record.hidden) or 0)
+	Row.check:SetChecked(Record.always and true or false)
+end
+
+local function SortBy(Column)
+	if SortKey == Column.key then
+		Descending = not Descending
+	else
+		SortKey, Descending = Column.key, Column.descending or false
+	end
+	Refresh()
+end
+
+local function Build()
+	Frame = CreateFrame("Frame", "SpamFolderFrame", UIParent, "ButtonFrameTemplate")
+	Frame:Hide()
+	Frame:SetSize(WIDTH, HEIGHT)
+	local Place = NS.Saved().window
+	local Placed = type(Place) == "table" and type(Place.point) == "string" and tonumber(Place.x) and tonumber(Place.y)
+		and pcall(Frame.SetPoint, Frame, Place.point, UIParent, Place.point, Place.x, Place.y)
+	if not Placed then -- no place saved, or one the game does not take
+		Frame:ClearAllPoints()
+		Frame:SetPoint("CENTER")
+	end
+	Frame:SetToplevel(true)
+	Frame:EnableMouse(true)
+	Frame:SetMovable(true)
+	Frame:SetClampedToScreen(true)
+	Frame:RegisterForDrag("LeftButton")
+	Frame:SetScript("OnDragStart", Frame.StartMoving)
+	Frame:SetScript("OnDragStop", function(self)
+		self:StopMovingOrSizing()
+		local Point, _, _, X, Y = self:GetPoint(1)
+		if Point then NS.Saved().window = { point = Point, x = X, y = Y } end
+	end)
+	if ButtonFrameTemplate_HidePortrait then ButtonFrameTemplate_HidePortrait(Frame) end
+	if Frame.SetTitle then
+		Frame:SetTitle("Spam Folder")
+	elseif Frame.TitleText then
+		Frame.TitleText:SetText("Spam Folder")
+	end
+	if UISpecialFrames then tinsert(UISpecialFrames, "SpamFolderFrame") end -- closes with the Escape key
+
+	Search = CreateFrame("EditBox", "SpamFolderFrameSearch", Frame, "SearchBoxTemplate")
+	Search:SetSize(220, 20)
+	Search:SetPoint("TOPLEFT", Frame, "TOPLEFT", 18, -32)
+	Search:HookScript("OnTextChanged", Refresh)
+
+	Only = CreateFrame("CheckButton", "SpamFolderFrameOnly", Frame, "UICheckButtonTemplate")
+	Only:SetSize(24, 24)
+	Only:SetPoint("LEFT", Search, "RIGHT", 14, 0)
+	local Label = Only.Text or Only.text
+	if Label then Label:SetText("Only lines I always hide") end
+	Only:SetScript("OnClick", Refresh)
+
+	Tally = Frame:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+	Tally:SetPoint("TOPRIGHT", Frame, "TOPRIGHT", -16, -37)
+
+	List = CreateFrame("Frame", "SpamFolderFrameList", Frame, "WowScrollBoxList")
+	List:SetPoint("TOPLEFT", Frame, "TOPLEFT", 10, -86)
+	List:SetPoint("BOTTOMRIGHT", Frame, "BOTTOMRIGHT", -26, 30)
+	local Bar = CreateFrame("EventFrame", nil, Frame, "MinimalScrollBar")
+	Bar:SetPoint("TOPLEFT", List, "TOPRIGHT", 6, 0)
+	Bar:SetPoint("BOTTOMLEFT", List, "BOTTOMRIGHT", 6, 0)
+	local View = CreateScrollBoxListLinearView()
+	View:SetElementExtent(ROW_HEIGHT)
+	View:SetElementInitializer("Button", FillRow)
+	ScrollUtil.InitScrollBoxListWithScrollBar(List, Bar, View)
+
+	for _, Column in ipairs(COLUMNS) do
+		local Header = CreateFrame("Button", "SpamFolderFrameSort_" .. Column.key, Frame)
+		Header:SetSize(Column.width, 20)
+		Header:SetPoint("BOTTOMLEFT", List, "TOPLEFT", Column.x, 2)
+		local Text = Header:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+		Text:SetPoint("LEFT", Header, "LEFT", 4, 0)
+		Text:SetText(Column.title)
+		local Arrow = Header:CreateTexture(nil, "ARTWORK")
+		Arrow:SetTexture("Interface\\Buttons\\UI-SortArrow")
+		Arrow:SetSize(9, 8)
+		Arrow:SetPoint("LEFT", Text, "RIGHT", 3, -1)
+		Header.key, Header.arrow = Column.key, Arrow
+		Header:SetScript("OnClick", function() SortBy(Column) end)
+		Header:SetScript("OnEnter", function(self)
+			GameTooltip:SetOwner(self, "ANCHOR_TOP")
+			GameTooltip:SetText("Sort by " .. Column.title:lower())
+			GameTooltip:AddLine("Click again to turn the order around.", 1, 1, 1)
+			GameTooltip:Show()
+		end)
+		Header:SetScript("OnLeave", HideTip)
+		Headers[#Headers + 1] = Header
+	end
+
+	Empty = Frame:CreateFontString(nil, "ARTWORK", "GameFontDisable")
+	Empty:SetPoint("CENTER", List, "CENTER", 0, 0)
+
+	local Clear = CreateFrame("Button", "SpamFolderFrameEmpty", Frame, "UIPanelButtonTemplate")
+	Clear:SetSize(130, 22)
+	Clear:SetPoint("BOTTOMLEFT", Frame, "BOTTOMLEFT", 8, 4)
+	Clear:SetText("Empty the folder")
+	Clear:SetScript("OnClick", NS.EmptyFolder)
+	local Options = CreateFrame("Button", "SpamFolderFrameOptions", Frame, "UIPanelButtonTemplate")
+	Options:SetSize(90, 22)
+	Options:SetPoint("BOTTOMRIGHT", Frame, "BOTTOMRIGHT", -8, 4)
+	Options:SetText("Options")
+	Options:SetScript("OnClick", function()
+		Frame:Hide()
+		NS.OpenOptions()
+	end)
+	Kept = Frame:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+	Kept:SetPoint("LEFT", Clear, "RIGHT", 10, 0)
+	Kept:SetPoint("RIGHT", Options, "LEFT", -10, 0)
+	Kept:SetJustifyH("LEFT")
+	Kept:SetWordWrap(false)
+end
+
+-- Opens the folder, or closes it when it is open.
+function NS.ToggleFolder()
+	if not NS.Saved() then return end
+	if not Frame then Build() end
+	if Frame:IsShown() then
+		Frame:Hide()
+	else
+		Frame:Show()
+		Refresh()
+	end
+end

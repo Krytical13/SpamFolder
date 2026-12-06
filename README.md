@@ -1,0 +1,88 @@
+# Spam Folder
+
+A World of Warcraft Forever addon (interface 16001). It shows every public chat line the first time, hides the same
+player's exact repeats of it for a while, and keeps what it hid where you can still read it.
+
+On CurseForge: https://www.curseforge.com/wow/addons/spam-folder
+
+![Spam Folder logo](art/logo.png)
+
+## What it does
+
+- A line in a channel, /say, /yell or a custom emote is shown the first time it is said.
+- When the same player sends exactly the same text again within 30 minutes, the repeat is hidden. The same line posted
+  to several channels at once counts as a repeat. The time is adjustable from 5 minutes to 4 hours and counts from the
+  last time the line was shown.
+- Nothing is judged by its wording. There are no word lists and no scores, so a line is never hidden the first time,
+  unless you chose that line yourself.
+- Never hidden: lines shorter than 12 characters ("ty", "lol"), your own lines, lines from your party or raid, and
+  lines from game masters.
+- Channels, /say, /yell and custom emotes each have their own switch.
+
+## Where the hidden lines go
+
+**The Spam tab** is the running list: every hidden line as chat would have shown it, with the player's name clickable
+and a note of how often that player has sent the line since you logged in.
+
+- The game's own chat, and addons that keep its chat windows: a chat window named Spam is set up at the first login
+  and appears after one reload, which the introduction offers as a button.
+- Chattynator: the tab is added to the first chat window by itself.
+- A tab you close stays closed; the options page or `/spamfolder tab` brings it back. A tab or window named Spam that
+  you made yourself is used as it is.
+
+**The folder** is the record: one row per player and line, with where it was last said, when, and how often it was
+hidden. Click the minimap button or type `/spamfolder`.
+
+- Type in the search box to find a line, a player or a place.
+- Click a column heading to sort by it; click again to turn the order around.
+- Tick "Always hide" on a row to keep that line of that player hidden for good; untick it to stop.
+- Lines are kept for 7 days by default: until logout, or 1, 3, 7, 14 or 30 days. The folder holds 2,000 lines.
+
+You can also right-click a player's name in chat and choose **Always hide** for one of their lines.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `/spamfolder` | opens or closes the folder |
+| `/spamfolder status` | shows the state and the counts |
+| `/spamfolder on`, `off` | turns the hiding on or off |
+| `/spamfolder 60` | sets the minutes a repeat stays hidden |
+| `/spamfolder reset` | forgets the lines it has seen, so every line is shown once more |
+| `/spamfolder tab` | adds the Spam tab again |
+| `/spamfolder clear` | empties your own list of always hidden lines |
+| `/spamfolder minimap` | hides or shows the minimap button |
+
+All options are in Settings > AddOns > Spam Folder. Settings and the folder are shared by all characters of an account.
+
+## Status
+
+Used in the game so far: the filter, the Spam tab in Chattynator, the introduction, the options page and the minimap
+button. Not yet confirmed in the game: rows in the folder window, and the Spam tab in the game's own chat windows.
+Every call into the game was checked against the client's interface code, and both parts are covered by the tests
+below, but that is not the same as having seen them work. Reports are welcome.
+
+## Ideas and bug reports
+
+Open an issue here, or leave a comment on the CurseForge page. For a bug, please say which chat addon you use and
+include the error text if the game showed one.
+
+## Development
+
+Nothing is needed to use the addon. To work on it you need Python with `lupa` (and `Pillow` for the logo).
+
+- `python tests/test_spam_folder.py` loads the addon in Lua 5.1 with stand-ins for the game and checks the filter, the
+  three chat set-ups, the folder, the menus, the dialogs, the minimap button and the options page.
+- `python tools/time_filter.py` times the filter: about 10 microseconds for a new chat line and half a microsecond when
+  another chat window asks about the same line.
+- `python tools/package.py` builds `dist/SpamFolder-<version>.zip` for upload.
+- `python tools/make_logo.py` draws `art/logo.png` and `SpamFolder/Icon.tga` with code. No game art is used.
+- `python tools/add_spam_tab.py` adds the Chattynator tab to its saved settings with the game closed. The addon does
+  this by itself in the game; the script is for repairs.
+
+The rule was measured on 1,119 yells and says saved from one realm: it hid 445 of 640 trade offers and 5 of 279
+ordinary lines, each of those a sentence its sender had repeated.
+
+## Licence
+
+MIT, see `LICENSE`. Author: Krytical13.
