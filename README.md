@@ -37,10 +37,10 @@ hidden. Click the minimap button or type `/spamfolder`.
 - Click a column heading to sort by it; click again to turn the order around.
 - Tick "Always hide" on a row to keep that line of that player hidden for good; untick it to stop.
 - Drag the bottom right corner to make the window larger or smaller; a wider window shows more of each line.
-- Click a row to whisper its player. Right-click it for a menu: whisper, copy the line, always hide it, or take it
-  out of the folder.
-- A player's name and the links in a line work as in chat: right-click the name for the game's menu, click an item
-  or profession link to open it.
+- Click a line to show it above the list: the whole line, with buttons to whisper the player, copy the line, always
+  hide it or take it out of the folder. Right-click a line for the same in a menu.
+- In the line shown above the list, the player's name and the links work as in chat: click the name to whisper,
+  right-click it for the game's menu, click an item or profession link to open it.
 - Lines are kept for 7 days by default: until logout, or 1, 3, 7, 14 or 30 days. The folder holds 2,000 lines.
 
 You can also right-click a player's name in chat and choose **Always hide** for one of their lines.

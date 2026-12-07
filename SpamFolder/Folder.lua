@@ -2,8 +2,11 @@
 -- search box, list and button parts the first time it is opened.
 local _, NS = ...
 
-local WIDTH, HEIGHT, ROW_HEIGHT = 880, 440, 20
-local MIN_WIDTH, MIN_HEIGHT, MAX_WIDTH, MAX_HEIGHT = 680, 240, 1800, 1200 -- the window can be dragged between these
+local WIDTH, HEIGHT, ROW_HEIGHT = 880, 520, 20
+local MIN_WIDTH, MIN_HEIGHT, MAX_WIDTH, MAX_HEIGHT = 680, 320, 1800, 1200 -- the window can be dragged between these
+-- Above the list: the line that was clicked.  Then the column headings, then the list.
+local PANE_TOP, PANE_HEIGHT = 64, 78
+local LIST_TOP = PANE_TOP + PANE_HEIGHT + 26
 -- The columns before the line are placed from the list's left edge and those after it from its right edge.  The line
 -- takes the room between them, so it is the line that grows when the window is made wider.
 local COLUMNS = {
@@ -35,6 +38,8 @@ do
 end
 
 local Frame, List, Search, Only, Tally, Empty, Kept
+local Pane, Selected, ShowSelected -- the line that was clicked: its place above the list, its key, and what fills it
+local Listed = {} -- the lines the list shows, in its order
 local Headers = {}
 local SortKey, Descending = "last", true
 local Pending
@@ -97,7 +102,19 @@ local function Refresh()
 		end
 	end
 	table.sort(Rows, Before)
+	Listed = Rows
+	if Selected then -- the line shown above the list is one of the list: gone from it, it is no longer shown
+		local Still = false
+		for _, Data in ipairs(Rows) do
+			if Data.key == Selected then
+				Still = true
+				break
+			end
+		end
+		if not Still then Selected = nil end
+	end
 	List:SetDataProvider(CreateDataProvider(Rows), ScrollBoxConstants and ScrollBoxConstants.RetainScrollPosition)
+	ShowSelected()
 	if #Rows == Total then
 		Tally:SetText(NS.Lines(Total))
 	else
@@ -135,6 +152,14 @@ function NS.RecordsChanged()
 	end
 end
 
+-- How often a line was hidden, and from when to when.
+local function Tale(Record)
+	local Times = tonumber(Record.hidden) or 0
+	if Times < 1 then return nil end
+	return ("Hidden %d %s, first on %s, last on %s."):format(Times, Times == 1 and "time" or "times",
+		date("%d %b %H:%M", tonumber(Record.first) or 0), date("%d %b %H:%M", tonumber(Record.last) or 0))
+end
+
 local function ShowRowTip(Row)
 	local Record, Tip = Row.record, GameTooltip
 	if not Record or not Tip then return end
@@ -142,16 +167,13 @@ local function ShowRowTip(Row)
 	Tip:SetText(NS.Short(Record.name) .. (Record.where and Record.where ~= "" and (" in " .. Record.where) or ""))
 	Tip:AddLine(NS.WithIcons(Record.text), 1, 1, 1, true)
 	Tip:AddLine(" ")
-	local Times = tonumber(Record.hidden) or 0
-	if Times > 0 then
-		Tip:AddLine(("Hidden %d %s, first on %s, last on %s."):format(Times, Times == 1 and "time" or "times",
-			date("%d %b %H:%M", tonumber(Record.first) or 0), date("%d %b %H:%M", tonumber(Record.last) or 0)), nil, nil, nil, true)
-	end
+	local Told = Tale(Record)
+	if Told then Tip:AddLine(Told, nil, nil, nil, true) end
 	if Record.always then
 		Tip:AddLine("You chose to always hide this line of this player.", nil, nil, nil, true)
 	end
-	Tip:AddLine("Click: whisper.  Right-click: more for this line.", 0.6, 0.6, 0.6, true)
-	Tip:AddLine("The name and the links work as in chat.", 0.6, 0.6, 0.6, true)
+	Tip:AddLine("Click: show this line above the list, to read it and work with it.", 0.6, 0.6, 0.6, true)
+	Tip:AddLine("Right-click: a menu for this line.", 0.6, 0.6, 0.6, true)
 	Tip:Show()
 end
 
@@ -160,7 +182,7 @@ local function HideTip()
 end
 
 -- A player's name as chat writes it: in the class colour where the class is known, and as the link the game puts
--- on a name in chat, so a click whispers and a right-click opens the game's menu for that player.
+-- on a name in chat.
 local function NameLink(Key, Record)
 	local Name = NS.Short(Record.name)
 	local Colour = NS.ClassColour(Key, Record)
@@ -169,24 +191,29 @@ local function NameLink(Key, Record)
 	return "|Hplayer:" .. Record.name .. "|h" .. Name .. "|h"
 end
 
--- A click on a name or on a link in a row is handed to the game, which does what it does for a click in chat.
+-- A click on a name or on a link is handed to the game, which does what it does for such a click in chat: a click
+-- on a name whispers, a right-click on it opens the game's menu for that player, a click on an item shows it.
 local function ClickLink(_, Link, Text, MouseButton)
 	if type(SetItemRef) == "function" then SetItemRef(Link, Text, MouseButton) end
 end
 
--- Pointing at a link the game's tooltip can show (an item, an enchant, a spell, a quest) shows it; anything else
--- shows the row's own tooltip.
+-- Pointing at a link the game's tooltip can show (an item, an enchant, a spell, a quest) shows it.
 local SHOWABLE = { item = true, enchant = true, spell = true, quest = true }
-local function EnterLink(Row, Link)
+local function ShowLink(Owner, Link)
 	local Tip = GameTooltip
 	if Tip and Tip.SetHyperlink and type(Link) == "string" and SHOWABLE[Link:match("^(%a+):") or ""] then
-		Tip:SetOwner(Row, "ANCHOR_CURSOR_RIGHT")
+		Tip:SetOwner(Owner, "ANCHOR_CURSOR_RIGHT")
 		if pcall(Tip.SetHyperlink, Tip, Link) then
 			Tip:Show()
-			return
+			return true
 		end
 	end
-	ShowRowTip(Row)
+	return false
+end
+
+-- In a row, anything else shows the row's own tooltip.
+local function EnterLink(Row, Link)
+	if not ShowLink(Row, Link) then ShowRowTip(Row) end
 end
 
 local function LeaveLink(Row)
@@ -197,12 +224,77 @@ local function LeaveLink(Row)
 	end
 end
 
--- A click on a row, outside its name and links: a whisper to the player, as a click on a name in chat starts one.
+-- Above the list, pointing at the name says what a click on it does.
+local function EnterPaneLink(self, Link)
+	if ShowLink(self, Link) then return end
+	local Tip = GameTooltip
+	if Tip and self.record and type(Link) == "string" and Link:find("^player:") then
+		Tip:SetOwner(self, "ANCHOR_CURSOR_RIGHT")
+		Tip:SetText(NS.Short(self.record.name))
+		Tip:AddLine("Click: whisper", 1, 1, 1)
+		Tip:AddLine("Right-click: the game's menu for this player", 1, 1, 1)
+		Tip:Show()
+	else
+		HideTip()
+	end
+end
+
+-- A whisper to the player of a line, as a click on a name in chat starts one.
 local function Whisper(Record)
 	local Name = Record.name
 	local Tell = (ChatFrameUtil and ChatFrameUtil.SendTell) or ChatFrame_SendTell
 	if type(Name) ~= "string" or Name == "" or Name == "?" or not Tell then return end
 	Tell(Name)
+end
+
+-- The line that was clicked, above the list: all of it, who said it, where and how often, and buttons for what can
+-- be done with it.  The name and the links in it work as they do in chat.
+function ShowSelected()
+	if not Pane then return end
+	local Record = Selected and NS.Saved().records[Selected]
+	if type(Record) ~= "table" then
+		Selected, Pane.key, Pane.record = nil, nil, nil
+		Pane.head:SetText("")
+		Pane.body:SetText("|cff808080Click a line in the list to read it here and to work with it.|r")
+		for _, Button in ipairs(Pane.buttons) do Button:Hide() end
+		return
+	end
+	Pane.key, Pane.record = Selected, Record
+	local Notes = { (Record.where and Record.where ~= "") and (" in " .. Record.where .. ".") or "" }
+	Notes[#Notes + 1] = Tale(Record)
+	if Record.always then Notes[#Notes + 1] = "You always hide it." end
+	Pane.head:SetText(NameLink(Selected, Record) .. "|cff999999" .. table.concat(Notes, "  ") .. "|r")
+	Pane.body:SetText(NS.WithIcons(Record.text))
+	for _, Button in ipairs(Pane.buttons) do Button:Show() end
+	Pane.whisper:SetEnabled(Record.name ~= "" and Record.name ~= "?")
+	Pane.always:SetText(Record.always and "Stop hiding" or "Always hide")
+end
+
+-- Marks the clicked line in the list, on the rows that are on screen.  (Rows scrolled into view are marked as filled.)
+local function Select(Key)
+	Selected = Key
+	ShowSelected()
+	if List and List.ForEachFrame then
+		List:ForEachFrame(function(Row)
+			if Row.mark then Row.mark:SetShown(Row.key == Selected) end
+		end)
+	end
+end
+
+-- Takes a line out of the folder.  Was it the one shown above the list, the next line of the list is shown.
+local function TakeOut(Key)
+	local Next
+	if Key == Selected then
+		for Index, Data in ipairs(Listed) do
+			if Data.key == Key then
+				Next = Listed[Index + 1] or Listed[Index - 1]
+				break
+			end
+		end
+		Selected = Next and Next.key
+	end
+	NS.Remove(Key)
+	Refresh()
 end
 
 -- The right button: what can be done with the line, in a menu of the game's own kind.
@@ -218,19 +310,24 @@ local function RowMenu(Row)
 		else
 			Root:CreateButton("Always hide this line", function() NS.SetAlways(Key, true) end)
 		end
-		Root:CreateButton("Take it out of the folder", function()
-			NS.Remove(Key)
-			Refresh()
-		end)
+		Root:CreateButton("Take it out of the folder", function() TakeOut(Key) end)
 	end)
 end
 
+-- A click on a row shows its line above the list; the right button also opens the menu.
 local function ClickRow(Row, MouseButton)
 	if not Row.record then return end
-	if MouseButton == "RightButton" then
-		RowMenu(Row)
+	Select(Row.key)
+	if MouseButton == "RightButton" then RowMenu(Row) end
+end
+
+-- A click on a name or a link in a row is a click on the row.  With Shift, Ctrl or Alt held it goes to the game,
+-- which does what it does for such a click in chat: Shift puts the link in the chat box.
+local function ClickRowLink(Row, Link, Text, MouseButton)
+	if IsModifierKeyDown and IsModifierKeyDown() then
+		ClickLink(Row, Link, Text, MouseButton)
 	else
-		Whisper(Row.record)
+		ClickRow(Row, MouseButton)
 	end
 end
 
@@ -239,6 +336,9 @@ local function FillRow(Row, Data)
 	if not Row.cells then
 		Row.cells = {}
 		Row:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
+		Row.mark = Row:CreateTexture(nil, "BACKGROUND") -- on the line that is shown above the list
+		Row.mark:SetAllPoints()
+		Row.mark:SetColorTexture(1, 0.82, 0, 0.18)
 		for _, Column in ipairs(COLUMNS) do
 			if Column.key == "always" then
 				local Check = CreateFrame("CheckButton", nil, Row, "UICheckButtonTemplate")
@@ -271,7 +371,7 @@ local function FillRow(Row, Data)
 		Row:SetScript("OnClick", ClickRow)
 		if Row.SetHyperlinksEnabled then
 			Row:SetHyperlinksEnabled(true)
-			Row:SetScript("OnHyperlinkClick", ClickLink)
+			Row:SetScript("OnHyperlinkClick", ClickRowLink)
 			Row:SetScript("OnHyperlinkEnter", EnterLink)
 			Row:SetScript("OnHyperlinkLeave", LeaveLink)
 		end
@@ -284,6 +384,7 @@ local function FillRow(Row, Data)
 	Row.cells.text:SetText(NS.WithIcons(Record.text))
 	Row.cells.hidden:SetText(tonumber(Record.hidden) or 0)
 	Row.check:SetChecked(Record.always and true or false)
+	Row.mark:SetShown(Data.key == Selected)
 end
 
 local function SortBy(Column)
@@ -377,8 +478,74 @@ local function Build()
 	Tally = Frame:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
 	Tally:SetPoint("TOPRIGHT", Frame, "TOPRIGHT", -16, -37)
 
+	-- The line that was clicked: a darker strip above the list with the name and the notes on one line, the buttons
+	-- to its right, and the line itself below over up to three lines.
+	Pane = CreateFrame("Frame", "SpamFolderFramePane", Frame)
+	Pane:SetPoint("TOPLEFT", Frame, "TOPLEFT", 10, -PANE_TOP)
+	Pane:SetPoint("TOPRIGHT", Frame, "TOPRIGHT", -10, -PANE_TOP)
+	Pane:SetHeight(PANE_HEIGHT)
+	local Back = Pane:CreateTexture(nil, "BACKGROUND")
+	Back:SetAllPoints()
+	Back:SetColorTexture(0, 0, 0, 0.3)
+	local Edge = Pane:CreateTexture(nil, "BORDER")
+	Edge:SetPoint("BOTTOMLEFT", Pane, "BOTTOMLEFT", 0, 0)
+	Edge:SetPoint("BOTTOMRIGHT", Pane, "BOTTOMRIGHT", 0, 0)
+	Edge:SetHeight(1)
+	Edge:SetColorTexture(1, 1, 1, 0.15)
+	Pane.buttons = {}
+	local function PaneButton(Name, Text, Wide, Hint, Click)
+		local Button = CreateFrame("Button", "SpamFolderFrame" .. Name, Pane, "UIPanelButtonTemplate")
+		Button:SetSize(Wide, 22)
+		Button:SetText(Text)
+		Button:SetScript("OnClick", function()
+			if Pane.record then Click(Pane.key, Pane.record) end
+		end)
+		Button:SetScript("OnEnter", function(self)
+			GameTooltip:SetOwner(self, "ANCHOR_TOP")
+			GameTooltip:SetText(Hint, nil, nil, nil, nil, true)
+			GameTooltip:Show()
+		end)
+		Button:SetScript("OnLeave", HideTip)
+		local Earlier = Pane.buttons[#Pane.buttons] -- the buttons are set from the right
+		if Earlier then
+			Button:SetPoint("RIGHT", Earlier, "LEFT", -4, 0)
+		else
+			Button:SetPoint("TOPRIGHT", Pane, "TOPRIGHT", -6, -5)
+		end
+		Pane.buttons[#Pane.buttons + 1] = Button
+		return Button
+	end
+	PaneButton("TakeOut", "Take out", 84,
+		"Take this line out of the folder.  When the player repeats it, it is hidden and listed again.", TakeOut)
+	Pane.always = PaneButton("Always", "Always hide", 104,
+		"Keep this line of this player hidden for good, or stop doing so.", function(Key, Record)
+			NS.SetAlways(Key, not Record.always)
+			Refresh()
+		end)
+	PaneButton("Copy", "Copy", 64, "Put the line in a box it can be copied from.", function(_, Record) NS.CopyLine(Record) end)
+	Pane.whisper = PaneButton("Whisper", "Whisper", 84, "Start a whisper to this player.",
+		function(_, Record) Whisper(Record) end)
+	Pane.head = Pane:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+	Pane.head:SetPoint("TOPLEFT", Pane, "TOPLEFT", 8, -9)
+	Pane.head:SetPoint("RIGHT", Pane.whisper, "LEFT", -10, 0)
+	Pane.head:SetJustifyH("LEFT")
+	Pane.head:SetWordWrap(false)
+	Pane.body = Pane:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+	Pane.body:SetPoint("TOPLEFT", Pane, "TOPLEFT", 8, -32)
+	Pane.body:SetPoint("BOTTOMRIGHT", Pane, "BOTTOMRIGHT", -8, 5)
+	Pane.body:SetJustifyH("LEFT")
+	Pane.body:SetJustifyV("TOP")
+	Pane.body:SetWordWrap(true)
+	if Pane.body.SetMaxLines then Pane.body:SetMaxLines(3) end
+	if Pane.SetHyperlinksEnabled then
+		Pane:SetHyperlinksEnabled(true)
+		Pane:SetScript("OnHyperlinkClick", ClickLink)
+		Pane:SetScript("OnHyperlinkEnter", EnterPaneLink)
+		Pane:SetScript("OnHyperlinkLeave", HideTip)
+	end
+
 	List = CreateFrame("Frame", "SpamFolderFrameList", Frame, "WowScrollBoxList")
-	List:SetPoint("TOPLEFT", Frame, "TOPLEFT", 10, -86)
+	List:SetPoint("TOPLEFT", Frame, "TOPLEFT", 10, -LIST_TOP)
 	List:SetPoint("BOTTOMRIGHT", Frame, "BOTTOMRIGHT", -26, 30)
 	-- (named like every other part, so that an addon that restyles the game's windows can reach it)
 	local Bar = CreateFrame("EventFrame", "SpamFolderFrameScrollBar", Frame, "MinimalScrollBar")

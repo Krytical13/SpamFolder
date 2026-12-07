@@ -1,7 +1,13 @@
 # Changelog
 
-## 1.4.1
+## 1.5.0
 
+- A click on a line in the folder shows it above the list: the whole line, who said it, where and how often, with
+  buttons to whisper the player, copy the line, always hide it or take it out. The player's name and the links in the
+  line work there as they do in chat. (A click used to start a whisper.)
+- The line you clicked stays marked in the list. When you take it out, the next line is shown.
+- In the list a click on a name or a link is a click on the line. With Shift held it still goes to the game, which
+  puts the link in the chat box.
 - Info bars that show what other addons hand them (Titan Panel, ChocolateBar, EllesmereUI's Data Bars) can show Spam
   Folder: the number of lines hidden since login, with the minimap button's tooltip and clicks. There is nothing to
   install for it. Pick "Spam Folder" in the bar's own list of things to show.

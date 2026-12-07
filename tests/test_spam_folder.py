@@ -64,6 +64,8 @@ MenuUtil = { CreateContextMenu = function(owner, generator)
   generator(owner, root)
   context = { owner = owner, entries = root.entries }
 end }
+modifier = false -- whether Shift, Ctrl or Alt is held
+function IsModifierKeyDown() return modifier end
 SlashCmdList = {}
 
 -- Frames, buttons and textures: what the addon reads back is kept, every other call does nothing.
@@ -100,6 +102,8 @@ local function widget(kind, name, parent)
   function f:SetHyperlinksEnabled(on) self.links = on end
   function f:RegisterForClicks(...) self.clicks = { ... } end
   function f:IsMouseOver() return self.over end
+  function f:SetEnabled(on) self.enabled = on and true or false end
+  function f:ForEachFrame(fn) for _, row in ipairs(self.live or {}) do fn(row) end end
   -- a call the stand-in does not know does nothing; a field it does not have is nil
   return setmetatable(f, { __index = function(_, key)
     if type(key) == "string" and key:match("^%u") then return function() end end
@@ -908,13 +912,11 @@ def folder_rows():
     check("a name of a player the game does not know: plain", row_of("Lead").cells.name.text, "|Hplayer:Lead|hLead|h")
     mage["class"] = None
     check("a line from before the class was noted: asked from the game", row_of("Mage").cells.name.text, "|Hplayer:Mage|h|cff3fc7ebMage|r|h")
-    row.scripts.OnHyperlinkClick(row, "player:Mage", "|Hplayer:Mage|hMage|h", "RightButton")
-    check("a click on a name or a link goes to the game", list(g.refs[len(g.refs)].values()), ["player:Mage", "|Hplayer:Mage|hMage|h", "RightButton"])
     row.scripts.OnEnter(row)
     tip = g.GameTooltip
-    check("a row's tooltip: beside the pointer, with how names and links work",
+    check("a row's tooltip: beside the pointer",
           (tip.anchor, tip.lines[1], tip.lines[len(tip.lines)]),
-          ("ANCHOR_CURSOR_RIGHT", "Mage in Trade", "The name and the links work as in chat."))
+          ("ANCHOR_CURSOR_RIGHT", "Mage in Trade", "Right-click: a menu for this line."))
     row.scripts.OnHyperlinkEnter(row, "item:12345::::::::60:::::")
     check("pointing at an item link shows the item", (tip.link, owner_is(row), tip.anchor), ("item:12345::::::::60:::::", True, "ANCHOR_CURSOR_RIGHT"))
     row.scripts.OnHyperlinkEnter(row, "trade:Player-1-Smith:2018:164")
@@ -946,7 +948,7 @@ def folder_window():
     g.slash("")
     frame, grip = g.SpamFolderFrame, g.SpamFolderFrameResize
     check("the window: its usual size, and how far it can be dragged", (frame.w, frame.h, frame.resizable, list(frame.bounds.values())),
-          (880, 440, True, [680, 240, 1800, 1200]))
+          (880, 520, True, [680, 320, 1800, 1200]))
     row = lua.eval('CreateFrame("Button")')
     g.fill(row, g.SpamFolderFrameList.rows[1])
 
@@ -977,23 +979,35 @@ def folder_window():
     check("opened in a later session: as it was left", (g.SpamFolderFrame.w, g.SpamFolderFrame.h, at(g.SpamFolderFrame)), (1204, 512, [("TOPLEFT", "TOPLEFT", 40)]))
     lua, g = fresh(WITH_TAB + saved % (9000, 10))
     g.slash("")
-    check("a kept size out of bounds is brought back in", (g.SpamFolderFrame.w, g.SpamFolderFrame.h), (1800, 240))
+    check("a kept size out of bounds is brought back in", (g.SpamFolderFrame.w, g.SpamFolderFrame.h), (1800, 320))
     lua, g = fresh(WITH_TAB + ' SpamFolderDB = { welcomed = true, window = { point = "CENTER", x = 12, y = 34 } }')
     g.slash("")
-    check("a place kept by an earlier version: the usual size there", (g.SpamFolderFrame.w, g.SpamFolderFrame.h, at(g.SpamFolderFrame)), (880, 440, [("CENTER", "CENTER", 12)]))
+    check("a place kept by an earlier version: the usual size there", (g.SpamFolderFrame.w, g.SpamFolderFrame.h, at(g.SpamFolderFrame)), (880, 520, [("CENTER", "CENTER", 12)]))
 
 
 def folder_clicks():
-    """A click on a row whispers its player; the right button opens a menu for the line."""
+    """A click on a row shows its line above the list, with what can be done with it; the right button adds a menu."""
     lua, g = fresh(WITH_TAB)
     ad = "WTS |cnIQ4:|Hitem:12345::::::::60:::::|h[Hide of the Wild]|h|r cheap, more on discord.gg/example"
-    for line, (text, sender) in enumerate([(ad, "Mage"), (ad, "Mage"), ("an ordinary line said twice", "Lead"), ("an ordinary line said twice", "Lead")]):
+    said = [(ad, "Mage"), ("an ordinary line said twice", "Lead"), ("a third line, said twice", "Smith")]
+    for line, (text, sender) in enumerate([pair for pair in said for _ in (1, 2)]):
         g.chat("CHANNEL", text, sender, line + 1)
     key = "Player-1-Mage\n" + ad.lower()
     g.slash("")
+    pane, tip = g.SpamFolderFramePane, g.GameTooltip
+    buttons = {name: g["SpamFolderFrame" + name] for name in ("Whisper", "Copy", "Always", "TakeOut")}
 
     def names():
         return [row.record.name for row in g.SpamFolderFrameList.rows.values()]
+
+    def on_screen():
+        """Row frames for the lines of the list, as the game would have them on screen."""
+        rows = {}
+        for data in g.SpamFolderFrameList.rows.values():
+            rows[data.record.name] = lua.eval('CreateFrame("Button")')
+            g.fill(rows[data.record.name], data)
+        g.SpamFolderFrameList.live = lua.table_from(list(rows.values()))
+        return rows
 
     def menu(row):
         row.scripts.OnClick(row, "RightButton")
@@ -1003,36 +1017,110 @@ def folder_clicks():
         row.scripts.OnClick(row, "RightButton")
         [e for e in g.context.entries.values() if e.text == text][0].click()
 
-    row = lua.eval('CreateFrame("Button")')
-    g.fill(row, [r for r in g.SpamFolderFrameList.rows.values() if r.record.name == "Mage"][0])
+    def push(name):
+        buttons[name].scripts.OnClick(buttons[name])
+
+    def offered():
+        return [name for name, button in buttons.items() if button.shown]
+
+    def owner_is(frame):
+        g.probe = frame
+        return lua.eval("GameTooltip.owner == probe")
+
+    check("nothing clicked yet: a word on what a click does, and no buttons",
+          (pane.head.text, "Click a line in the list" in pane.body.text, offered()), ("", True, []))
+    rows = on_screen()
+    row = rows["Mage"]
     check("a row takes both mouse buttons", list(row.clicks.values()), ["LeftButtonUp", "RightButtonUp"])
     row.scripts.OnClick(row, "LeftButton")
-    check("a click whispers the player", list(g.told.values()), ["Mage"])
-    check("the right button: a menu for the line", menu(row),
-          [("title", "Mage"), ("button", "Whisper"), ("button", "Copy the line"), ("button", "Always hide this line"), ("button", "Take it out of the folder")])
-    press(row, "Whisper")
-    check("Whisper in the menu", list(g.told.values()), ["Mage", "Mage"])
-    press(row, "Copy the line")
+    head = pane.head.text
+    check("a click shows the line above the list: who, where, how often, and all of the line",
+          (head.startswith("|Hplayer:Mage|h|cff3fc7ebMage|r|h|cff999999 in Trade.  Hidden 1 time, first on "), head.endswith(".|r"), pane.body.text, offered()),
+          (True, True, ad, ["Whisper", "Copy", "Always", "TakeOut"]))
+    check("it starts no whisper", len(g.told), 0)
+    check("the clicked row is marked, the others are not", {name: r.mark.shown for name, r in rows.items()}, {"Mage": True, "Lead": False, "Smith": False})
+    again = lua.eval('CreateFrame("Button")')
+    g.fill(again, [r for r in g.SpamFolderFrameList.rows.values() if r.record.name == "Mage"][0])
+    check("a row scrolled back into view is marked as it is filled", again.mark.shown, True)
+    row.scripts.OnEnter(row)
+    check("a row's tooltip says what the clicks do", (tip.lines[len(tip.lines) - 1], tip.lines[len(tip.lines)]),
+          ("Click: show this line above the list, to read it and work with it.", "Right-click: a menu for this line."))
+
+    push("Whisper")
+    check("Whisper", list(g.told.values()), ["Mage"])
+    push("Copy")
     box = g.StaticPopupDialogs.SPAMFOLDER_COPY
     lua.execute('copied = {} local box = { SetText = function(_, t) copied.text = t end, HighlightText = function() copied.marked = true end,'
                 ' SetFocus = function() end } StaticPopupDialogs.SPAMFOLDER_COPY.OnShow({ GetEditBox = function() return box end })')
-    check("Copy the line: the line as it reads, in a box without a length limit",
+    check("Copy: the line as it reads, in a box without a length limit",
           (g.popups[len(g.popups)], box.hasEditBox, box.maxLetters, g.copied.text, g.copied.marked, "This line of Mage" in box.text),
           ("SPAMFOLDER_COPY", True, 0, "WTS [Hide of the Wild] cheap, more on discord.gg/example", True, True))
-    press(row, "Always hide this line")
+    push("Always")
+    check("Always hide: at once, and the button turns",
+          (g.SpamFolderDB.records[key].always, buttons["Always"].text, "  You always hide it.|r" in pane.head.text), (True, "Stop hiding", True))
+    push("Always")
+    check("and off again", (g.SpamFolderDB.records[key].always, buttons["Always"].text, "always" in pane.head.text), (None, "Always hide", False))
     g.run()
-    check("Always hide in the menu", (g.SpamFolderDB.records[key].always, menu(row)[3]), (True, ("button", "Stop always hiding this line")))
-    press(row, "Stop always hiding this line")
+
+    pane.scripts.OnHyperlinkClick(pane, "player:Mage", "|Hplayer:Mage|hMage|h", "RightButton")
+    check("above the list a click on the name or a link goes to the game", list(g.refs[len(g.refs)].values()), ["player:Mage", "|Hplayer:Mage|hMage|h", "RightButton"])
+    pane.scripts.OnHyperlinkEnter(pane, "item:12345::::::::60:::::")
+    check("pointing at an item link there shows the item", (tip.link, owner_is(pane), tip.anchor), ("item:12345::::::::60:::::", True, "ANCHOR_CURSOR_RIGHT"))
+    pane.scripts.OnHyperlinkEnter(pane, "player:Mage")
+    check("pointing at the name says what a click on it does", list(tip.lines.values()), ["Mage", "Click: whisper", "Right-click: the game's menu for this player"])
+    pane.scripts.OnHyperlinkEnter(pane, "trade:Player-1-Smith:2018:164")
+    check("another kind of link: no tooltip", tip.owner, None)
+    pane.scripts.OnHyperlinkEnter(pane, "player:Mage")
+    pane.scripts.OnHyperlinkLeave(pane)
+    check("off the name: no tooltip", tip.owner, None)
+
+    refs = len(g.refs)
+    row.scripts.OnHyperlinkClick(row, "player:Lead", "|Hplayer:Lead|hLead|h", "LeftButton")
+    check("in the list a click on a name is a click on its line", (len(g.refs), pane.record.name, len(g.told)), (refs, "Mage", 1))
+    g.modifier = True
+    row.scripts.OnHyperlinkClick(row, "item:12345::::::::60:::::", "[Hide of the Wild]", "LeftButton")
+    g.modifier = False
+    check("with Shift held it goes to the game", list(g.refs[len(g.refs)].values()), ["item:12345::::::::60:::::", "[Hide of the Wild]", "LeftButton"])
+
+    other = rows["Lead"]
+    check("the right button: the line is shown above the list, and a menu opens", (menu(other), pane.record.name, other.mark.shown, row.mark.shown),
+          ([("title", "Lead"), ("button", "Whisper"), ("button", "Copy the line"), ("button", "Always hide this line"), ("button", "Take it out of the folder")],
+           "Lead", True, False))
+    press(other, "Whisper")
+    check("Whisper in the menu", list(g.told.values()), ["Mage", "Lead"])
+    press(other, "Always hide this line")
     g.run()
-    check("and off again", (g.SpamFolderDB.records[key].always, names()), (None, ["Lead", "Mage"]))
-    press(row, "Take it out of the folder")
-    check("Take it out: gone from the folder and from the open window at once", (g.SpamFolderDB.records[key], names(), "The folder holds 1 line " in g.slash("status")),
-          (None, ["Lead"], True))
-    row = lua.eval('CreateFrame("Button")')
-    g.fill(row, g.SpamFolderFrameList.rows[1])
+    check("Always hide in the menu", (menu(other)[3], buttons["Always"].text), (("button", "Stop always hiding this line"), "Stop hiding"))
+    press(other, "Stop always hiding this line")
+    g.run()
+
+    order = names()
+    place = order.index("Mage")
+    after = order[place + 1] if place + 1 < len(order) else order[place - 1]
+    press(other, "Take it out of the folder")
+    check("a line taken out by the menu while it is shown above: the next one is shown", (names(), pane.record.name),
+          ([name for name in order if name != "Lead"], [name for name in order if name != "Lead"][min(order.index("Lead"), len(order) - 2)]))
+    rows = on_screen()
+    rows["Mage"].scripts.OnClick(rows["Mage"], "LeftButton")
+    order = names()
+    push("TakeOut")
+    left = [name for name in order if name != "Mage"]
+    check("Take out: gone from the folder and the list at once, and the next line is shown",
+          (g.SpamFolderDB.records[key], names(), pane.record.name, "The folder holds 1 line " in g.slash("status")), (None, left, left[0], True))
+    g.SpamFolderFrameSearch.text = "no line reads like this"
+    g.SpamFolderFrameSearch.scripts.OnTextChanged(g.SpamFolderFrameSearch)
+    check("a search that leaves the shown line out of the list: it is no longer shown", (pane.record, offered(), names()), (None, [], []))
+    g.SpamFolderFrameSearch.text = ""
+    g.SpamFolderFrameSearch.scripts.OnTextChanged(g.SpamFolderFrameSearch)
     lua.execute('for _, record in pairs(SpamFolderDB.records) do record.name = "?" end')
-    row.scripts.OnClick(row, "LeftButton")
-    check("a line whose player is not known: no whisper", len(list(g.told.values())), 2)
+    rows = on_screen()
+    last = list(rows.values())[0]
+    last.scripts.OnClick(last, "LeftButton")
+    told = len(g.told)
+    push("Whisper")
+    check("a line whose player is not known: no link on the name, and no whisper", (pane.head.text.startswith("?|cff999999"), buttons["Whisper"].enabled, len(g.told)), (True, False, told))
+    push("TakeOut")
+    check("the last line taken out: nothing is shown", (names(), pane.record, offered()), ([], None, []))
 
 
 BROKER = """
