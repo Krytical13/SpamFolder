@@ -31,6 +31,7 @@ local ShownAt, Sent, Keys = {}, {}, 0 -- player and text -> when that line was l
 local SweepAt = MAX_KEYS -- how many lines are remembered before the old ones are looked through
 local Lines, Ring, RingAt = {}, {}, 0 -- chat line id -> what was decided, because one line reaches every chat window
 local Hidden, Judged = 0, 0
+local Feed, UpdateFeed -- what an info bar shows of this addon, where there is such a bar (made further down)
 local RecordCount = 0 -- lines in the folder
 local Frame = CreateFrame("Frame")
 
@@ -467,6 +468,7 @@ local function Filter(_, Event, Message, Sender, _, ChannelName, _, Flag, _, Cha
 	Sent[Key] = Count
 	if Chosen or (Last and Now - Last < Span) then
 		Hidden = Hidden + 1
+		if Feed then UpdateFeed() end
 		local Place = PLACES[Event:sub(10)]
 		if not Place then Place = (type(BaseName) == "string" and BaseName ~= "" and BaseName) or tostring(ChannelName or "") end
 		File(Key, Sender, Message, Place, GUID)
@@ -700,11 +702,8 @@ end
 
 local Button
 
-local function ShowTip(Owner, InList)
-	local Tip = _G.GameTooltip
-	if not Tip or not DB then return end
-	Tip:SetOwner(Owner, "ANCHOR_LEFT")
-	Tip:SetText("Spam Folder")
+local function TipLines(Tip, InList)
+	Tip:AddLine("Spam Folder", 1, 0.82, 0)
 	if DB.enabled then
 		Tip:AddLine(("On.  Hidden since login: %d of %d lines."):format(Hidden, Judged), 1, 1, 1)
 	else
@@ -714,6 +713,13 @@ local function ShowTip(Owner, InList)
 	Tip:AddLine("Click: open the folder")
 	Tip:AddLine("Right-click: options")
 	if not InList then Tip:AddLine("Drag: move this button") end
+end
+
+local function ShowTip(Owner, InList)
+	local Tip = _G.GameTooltip
+	if not Tip or not DB then return end
+	Tip:SetOwner(Owner, "ANCHOR_LEFT")
+	TipLines(Tip, InList)
 	Tip:Show()
 end
 
@@ -802,7 +808,47 @@ function SpamFolder_AddonCompartmentLeave()
 	if _G.GameTooltip then _G.GameTooltip:Hide() end
 end
 
-OnChange.enabled = UpdateButton
+---------------------------------------------------------------------------------------------------------------------
+-- A feed for the bars that show what other addons hand them (Titan Panel, ChocolateBar, EllesmereUI's Data Bars):
+-- the number of lines hidden since login, with the minimap button's tooltip and clicks.  Such bars read their feeds
+-- from the library LibDataBroker.  Spam Folder carries no library: the feed is made when another addon brought that
+-- one along, and a bar shows it once the player picks it there.
+
+function UpdateFeed()
+	if not Feed or not DB then return end
+	if DB.enabled then
+		Feed.value, Feed.suffix, Feed.text = tostring(Hidden), "hidden", Hidden .. " hidden"
+	else
+		Feed.value, Feed.suffix, Feed.text = "Off", "", "Off"
+	end
+end
+
+local function StartFeed()
+	local Stub = _G.LibStub
+	if Feed or not DB or type(Stub) ~= "table" or type(Stub.GetLibrary) ~= "function" then return end
+	local Ok, Broker = pcall(Stub.GetLibrary, Stub, "LibDataBroker-1.1", true)
+	if not Ok or type(Broker) ~= "table" or type(Broker.NewDataObject) ~= "function" then return end
+	local Made
+	Ok, Made = pcall(Broker.NewDataObject, Broker, "Spam Folder", {
+		type = "data source",
+		label = "Spam Folder",
+		text = "",
+		icon = ICON,
+		iconCoords = { 0.07, 0.93, 0.07, 0.93 },
+		OnTooltipShow = function(Tip)
+			if DB and type(Tip) == "table" and Tip.AddLine then TipLines(Tip, true) end
+		end,
+		OnClick = function(_, MouseButton) Clicked(MouseButton) end,
+	})
+	if not Ok or type(Made) ~= "table" then return end -- (the name is taken: another addon's, left alone)
+	Feed = Made
+	UpdateFeed()
+end
+
+OnChange.enabled = function()
+	UpdateButton()
+	UpdateFeed()
+end
 OnChange.button = UpdateButton
 OnChange.keep = function()
 	Prune()
@@ -1077,6 +1123,7 @@ Frame:SetScript("OnEvent", function(_, Event, Name)
 	if Event == "PLAYER_LOGIN" then
 		RegisterOptions()
 		UpdateButton()
+		StartFeed()
 		-- Once the chat windows, the game's own or a chat addon's, have been set up.
 		if C_Timer and C_Timer.After then
 			C_Timer.After(3, function()
@@ -1104,7 +1151,10 @@ Frame:SetScript("OnEvent", function(_, Event, Name)
 		end
 		return
 	end
-	if Name ~= AddonName or DB then return end
+	if Name ~= AddonName or DB then
+		StartFeed() -- an addon that loads later may be the one that brings the library for the feed
+		return
+	end
 	if type(SpamFolderDB) ~= "table" then SpamFolderDB = {} end
 	if type(SpamFolderCharDB) ~= "table" then SpamFolderCharDB = {} end
 	DB, CharDB = SpamFolderDB, SpamFolderCharDB

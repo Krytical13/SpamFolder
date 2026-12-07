@@ -1035,6 +1035,68 @@ def folder_clicks():
     check("a line whose player is not known: no whisper", len(list(g.told.values())), 2)
 
 
+BROKER = """
+LibStub = { libs = {} }
+function LibStub:GetLibrary(name, silent)
+  if not self.libs[name] and not silent then error("no library named " .. name) end
+  return self.libs[name]
+end
+broker = { made = {}, calls = 0 }
+function broker:NewDataObject(name, object)
+  self.calls = self.calls + 1
+  if self.made[name] then error("the name is taken") end
+  self.made[name] = object
+  return object
+end
+LibStub.libs["LibDataBroker-1.1"] = broker
+"""
+
+
+def other_addons():
+    """What other addons find: a feed for info bars where one brought LibDataBroker along, and names to reach."""
+    lua, g = fresh(WITH_TAB)
+    check("no library: nothing is asked of one", g.LibStub, None)
+    lua.execute(BROKER)
+    g.fire("ADDON_LOADED", "SomeBar")
+    feed = g.broker.made["Spam Folder"]
+    check("an addon that loads later brings the library: the feed is made",
+          (feed.type, feed.label, feed.text, feed.icon, list(feed.iconCoords.values())),
+          ("data source", "Spam Folder", "0 hidden", "Interface\\AddOns\\SpamFolder\\Icon", [0.07, 0.93, 0.07, 0.93]))
+    g.fire("ADDON_LOADED", "Another")
+    check("once", g.broker.calls, 1)
+
+    lua, g = fresh(WITH_TAB + BROKER)
+    feed = g.broker.made["Spam Folder"]
+    check("the library is there at login: the feed is made", (g.broker.calls, feed.text, feed.value, feed.suffix), (1, "0 hidden", "0", "hidden"))
+    g.chat("CHANNEL", AD, "Seller", 1)
+    g.chat("CHANNEL", AD, "Seller", 2)
+    check("it counts the hidden lines", (feed.text, feed.value), ("1 hidden", "1"))
+    g.slash("off")
+    check("switched off", (feed.text, feed.value, feed.suffix), ("Off", "Off", ""))
+    g.slash("on")
+    check("and on again", feed.text, "1 hidden")
+    tip = g.GameTooltip
+    lua.execute('GameTooltip:SetOwner(UIParent, "ANCHOR_NONE")')
+    feed.OnTooltipShow(tip)
+    check("its tooltip: the minimap button's, without the dragging", list(tip.lines.values()),
+          ["Spam Folder", "On.  Hidden since login: 1 of 2 lines.", "In the folder: 1 line.", "Click: open the folder", "Right-click: options"])
+    feed.OnTooltipShow(None)
+    feed.OnClick(None, "LeftButton")
+    check("a click opens the folder", g.SpamFolderFrame.shown, True)
+    check("every part of the folder has a name", [name for name in ("SpamFolderFrameSearch", "SpamFolderFrameOnly", "SpamFolderFrameList",
+          "SpamFolderFrameScrollBar", "SpamFolderFrameEmpty", "SpamFolderFrameOptions", "SpamFolderFrameResize") if g[name] is None], [])
+    feed.OnClick(None, "RightButton")
+    check("a right-click opens the options", g.opened, 77)
+
+    lua, g = fresh(WITH_TAB + BROKER + 'broker.made["Spam Folder"] = { text = "of another addon" }')
+    g.chat("CHANNEL", AD, "Seller", 1)
+    g.chat("CHANNEL", AD, "Seller", 2)
+    check("the name is taken: that feed is left alone, and hiding goes on",
+          (g.broker.made["Spam Folder"].text, "Hidden since login: 1 of 2 lines" in g.slash("status")), ("of another addon", True))
+    lua, g = fresh(WITH_TAB + '\nLibStub = { GetLibrary = function() error("broken") end }')
+    check("a library that fails: nothing goes wrong", "Spam Folder: on" in g.slash("status"), True)
+
+
 def introduction():
     """What a player sees the first time, and where ideas and bug reports go."""
     lua, g = fresh(WITH_TAB)
@@ -1179,6 +1241,7 @@ folder()
 folder_rows()
 folder_window()
 folder_clicks()
+other_addons()
 introduction()
 minimap_and_options()
 if failures:

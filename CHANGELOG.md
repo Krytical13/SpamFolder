@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.4.1
+
+- Info bars that show what other addons hand them (Titan Panel, ChocolateBar, EllesmereUI's Data Bars) can show Spam
+  Folder: the number of lines hidden since login, with the minimap button's tooltip and clicks. There is nothing to
+  install for it. Pick "Spam Folder" in the bar's own list of things to show.
+- The folder's scroll bar has a name, so an addon that restyles the game's windows can reach every part of the folder.
+
 ## 1.4.0
 
 - In the folder, a player's name and the links in a line work as they do in chat: click the name to whisper,

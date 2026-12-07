@@ -60,11 +60,24 @@ You can also right-click a player's name in chat and choose **Always hide** for 
 
 All options are in Settings > AddOns > Spam Folder. Settings and the folder are shared by all characters of an account.
 
+## With other addons
+
+- Chat addons that keep the game's chat windows (Prat, ElvUI, EllesmereUI's chat, Glass) get the Spam tab the way the
+  game's own chat does. Chattynator keeps its own windows and gets its own tab.
+- Info bars that show what other addons hand them (Titan Panel, ChocolateBar, EllesmereUI's Data Bars) can show Spam
+  Folder: the number of lines hidden since login, with the minimap button's tooltip and clicks. Pick "Spam Folder" in
+  the bar's own list. Nothing extra is installed for it.
+- Addons that gather the minimap buttons gather this one (`SpamFolderMinimapButton`) like any other. It is also in the
+  game's own list of addons at the minimap.
+- The folder is made of the game's own window parts, all named (`SpamFolderFrame` and what is in it), so an addon
+  that restyles the game's windows can restyle it.
+- Other spam filters can run beside it. Spam Folder only hides a line; it never changes one.
+
 ## Status
 
 Used in the game: the filter, the Spam tab in the game's own chat and in Chattynator, the folder window, the
-introduction, the options page and the minimap button. The right-click menu on a name has only been run in the tests
-so far. Reports are welcome.
+introduction, the options page and the minimap button. The right-click menu on a name and the feed for
+info bars have only been run in the tests so far. Reports are welcome.
 
 ## Ideas and bug reports
 
