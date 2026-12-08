@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.6.0
+
+- A repeat can stay hidden for longer. The time is now a list from 5 minutes to 30 days, and Forever: a line is then
+  shown once and its repeats stay hidden. (It was a slider that ended at 4 hours.) A time you had set stays as it is.
+- For the long times Spam Folder remembers up to 12,000 different lines, also through a logout. When there are more,
+  the oldest are shown once more.
+- `/spamfolder forever` sets Forever, and `/spamfolder <minutes>` takes any time up to 30 days.
+
 ## 1.5.0
 
 - A click on a line in the folder shows it above the list: the whole line, who said it, where and how often, with

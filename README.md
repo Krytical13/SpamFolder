@@ -11,8 +11,9 @@ On CurseForge: https://www.curseforge.com/wow/addons/spam-folder
 
 - A line in a channel, /say, /yell or a custom emote is shown the first time it is said.
 - When the same player sends exactly the same text again within 30 minutes, the repeat is hidden. The same line posted
-  to several channels at once counts as a repeat. The time is adjustable from 5 minutes to 4 hours and counts from the
-  last time the line was shown.
+  to several channels at once counts as a repeat. The time can be set from 5 minutes to 30 days, or to Forever, and
+  counts from the last time the line was shown. Spam Folder remembers up to 12,000 different lines for this, also
+  through a logout; when there are more, the oldest are shown once more.
 - Nothing is judged by its wording. There are no word lists and no scores, so a line is never hidden the first time,
   unless you chose that line yourself.
 - Never hidden: lines shorter than 12 characters ("ty", "lol"), your own lines, lines from your party or raid, and
@@ -53,6 +54,7 @@ You can also right-click a player's name in chat and choose **Always hide** for 
 | `/spamfolder status` | shows the state and the counts |
 | `/spamfolder on`, `off` | turns the hiding on or off |
 | `/spamfolder 60` | sets the minutes a repeat stays hidden |
+| `/spamfolder forever` | a line is shown once and its repeats stay hidden for good |
 | `/spamfolder reset` | forgets the lines it has seen, so every line is shown once more |
 | `/spamfolder tab` | adds the Spam tab again |
 | `/spamfolder clear` | empties your own list of always hidden lines |

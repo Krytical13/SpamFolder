@@ -12,8 +12,11 @@ local EVENTS = { "CHAT_MSG_CHANNEL", "CHAT_MSG_SAY", "CHAT_MSG_YELL", "CHAT_MSG_
 local SWITCH = { CHAT_MSG_CHANNEL = "channels", CHAT_MSG_SAY = "say", CHAT_MSG_YELL = "yell", CHAT_MSG_EMOTE = "emote" }
 local SWITCH_NAMES = { { "channels", "channels" }, { "say", "/say" }, { "yell", "/yell" }, { "emote", "custom emotes" } }
 local MIN_LENGTH = 12 -- shorter lines ("ty", "lol", "thanks") are never hidden by themselves
-local MIN_MINUTES, MAX_MINUTES = 5, 240
+local MIN_MINUTES, MAX_MINUTES = 5, 43200 -- (30 days)
+-- The times a repeat can stay hidden for, in minutes.  0: for good.
+local MINUTE_CHOICES = { 5, 10, 15, 30, 60, 120, 240, 480, 1440, 4320, 10080, 43200, 0 }
 local MAX_LINES, MAX_KEYS, MAX_CHOSEN, MAX_RECORDS = 1024, 3000, 500, 2000
+local MAX_SEEN = MAX_KEYS * 4 -- how many shown lines are remembered at most
 -- How long a hidden line stays in the folder, in days.
 local KEEP_CHOICES = {
 	{ 0, "Until I log out" }, { 1, "1 day" }, { 3, "3 days" }, { 7, "7 days" }, { 14, "14 days" }, { 30, "30 days" },
@@ -100,9 +103,28 @@ local function Remember(LineID, Hide, Key, Sender, Message)
 	return Hide
 end
 
+-- How long a repeat stays hidden, in minutes.  0: for good.
+local function Minutes()
+	local Value = tonumber(DB and DB.minutes) or Defaults.minutes
+	if Value <= 0 then return 0 end
+	return math.max(MIN_MINUTES, math.min(MAX_MINUTES, math.floor(Value)))
+end
+
 local function Window()
-	local Minutes = tonumber(DB and DB.minutes) or Defaults.minutes
-	return math.max(MIN_MINUTES, math.min(MAX_MINUTES, Minutes)) * 60
+	local Value = Minutes()
+	return Value == 0 and math.huge or Value * 60
+end
+
+-- "45 minutes", "4 hours", "7 days", "forever"
+local function InWords(Value)
+	if Value == 0 then return "forever" end
+	local Number, Unit = Value, "minute"
+	if Value % 1440 == 0 then
+		Number, Unit = Value / 1440, "day"
+	elseif Value % 60 == 0 then
+		Number, Unit = Value / 60, "hour"
+	end
+	return Number .. " " .. Unit .. (Number == 1 and "" or "s")
 end
 
 local function IsTabName(Name)
@@ -488,14 +510,18 @@ local function Filter(_, Event, Message, Sender, _, ChannelName, _, Flag, _, Cha
 			-- Forget the lines whose time is over.  When far too many are left, also those shown longest ago.
 			local Limit = Span
 			repeat
+				local Oldest = 0
 				for Old, When in pairs(ShownAt) do
-					if Now - When >= Limit then
+					local Age = Now - When
+					if Age >= Limit then
 						ShownAt[Old], Sent[Old] = nil, nil
 						Keys = Keys - 1
+					elseif Age > Oldest then
+						Oldest = Age
 					end
 				end
-				Limit = Limit / 2
-			until Keys <= MAX_KEYS * 4 or Limit < 60
+				Limit = math.min(Limit, Oldest) / 2 -- (next, when too many are left: the older half of the time they span)
+			until Keys <= MAX_SEEN or Limit < 60
 			SweepAt = math.max(MAX_KEYS, Keys + MAX_KEYS / 4)
 		end
 	end
@@ -512,13 +538,23 @@ end
 -- because the game's own timer starts again with the game.
 local function SaveSeen()
 	local Now, Clock, Span = GetTime(), time(), Window()
-	local Seen, Count = {}, 0
+	local Ages, Order = {}, {}
 	for Key, When in pairs(ShownAt) do
 		local Age = Now - When
-		if Age < Span and Count < MAX_KEYS then
-			Seen[Key] = { at = math.floor(Clock - Age), n = Sent[Key] }
-			Count = Count + 1
+		if Age < Span then
+			Ages[Key] = Age
+			Order[#Order + 1] = Key
 		end
+	end
+	if #Order > MAX_SEEN then -- the newest are kept
+		table.sort(Order, function(A, B) return Ages[A] < Ages[B] end)
+	end
+	local Seen = {}
+	for Index = 1, math.min(#Order, MAX_SEEN) do
+		local Key = Order[Index]
+		local At, Count = math.floor(Clock - Ages[Key]), tonumber(Sent[Key]) or 1
+		-- (a line that was sent once is kept as its time alone, which keeps the saved file small)
+		if Count > 1 then Seen[Key] = { at = At, n = Count } else Seen[Key] = At end
 	end
 	DB.seen = Seen
 end
@@ -529,9 +565,11 @@ local function RestoreSeen()
 	if type(Seen) ~= "table" then return end
 	local Now, Clock, Span = GetTime(), time(), Window()
 	for Key, Entry in pairs(Seen) do
-		local Age = type(Key) == "string" and type(Entry) == "table" and Clock - (tonumber(Entry.at) or 0)
+		local At, Count = Entry, 1
+		if type(Entry) == "table" then At, Count = Entry.at, Entry.n end
+		local Age = type(Key) == "string" and type(At) == "number" and Clock - At
 		if Age and Age >= 0 and Age < Span and not ShownAt[Key] then
-			ShownAt[Key], Sent[Key] = Now - Age, tonumber(Entry.n) or 1
+			ShownAt[Key], Sent[Key] = Now - Age, tonumber(Count) or 1
 			Keys = Keys + 1
 		end
 	end
@@ -886,10 +924,12 @@ local function Status()
 	if Chosen > 0 then
 		Extra = Extra .. ("  Lines you chose to always hide: %d (/spamfolder clear empties that list)."):format(Chosen)
 	end
-	return ("Spam Folder: %s.  A repeated line stays hidden for %d minutes.  Hidden since login: %d of %d lines.%s  %s  "
-		.. "The folder holds %s and keeps them %s.  /spamfolder opens it; /spamfolder on, off, <minutes>, reset, tab,"
-		.. " clear, minimap; or Settings > AddOns > Spam Folder."):format(
-		DB.enabled and "on" or "off", Window() / 60, Hidden, Judged, Extra, Where, HowMany(RecordCount),
+	local Time = Minutes()
+	return ("Spam Folder: %s.  A repeated line stays hidden %s.  Hidden since login: %d of %d lines.%s  %s  "
+		.. "The folder holds %s and keeps them %s.  /spamfolder opens it; /spamfolder on, off, <minutes>, forever, reset,"
+		.. " tab, clear, minimap; or Settings > AddOns > Spam Folder."):format(
+		DB.enabled and "on" or "off", Time == 0 and "forever" or ("for " .. InWords(Time)), Hidden, Judged, Extra, Where,
+		HowMany(RecordCount),
 		(tonumber(DB.keep) or Defaults.keep) == 0 and "until you log out" or ("for " .. KeepLabel()))
 end
 
@@ -1042,12 +1082,26 @@ local function RegisterOptions()
 	Checkbox("enabled", "Hide repeated chat lines",
 		"A line is shown the first time.  When the same player sends exactly the same text again, it is hidden.  Lines"
 		.. " shorter than " .. MIN_LENGTH .. " characters, your own lines and those of your group are always shown.")
-	local Options = S.CreateSliderOptions(MIN_MINUTES, MAX_MINUTES, 5)
-	if MinimalSliderWithSteppersMixin and Options.SetLabelFormatter then
-		Options:SetLabelFormatter(MinimalSliderWithSteppersMixin.Label.Right)
+	if S.CreateDropdown and S.CreateControlTextContainer then
+		local function TimeOptions()
+			local Texts, Own = S.CreateControlTextContainer(), Minutes()
+			for _, Choice in ipairs(MINUTE_CHOICES) do
+				if Choice == Own then
+					Own = 0
+				elseif Own > 0 and (Choice == 0 or Choice > Own) then
+					Texts:Add(Own, InWords(Own)) -- a time set with /spamfolder <minutes> that is not one of the choices
+					Own = 0
+				end
+				Texts:Add(Choice, Choice == 0 and "Forever" or InWords(Choice))
+			end
+			return Texts:GetData()
+		end
+		S.CreateDropdown(Category, Proxy("minutes", S.VarType.Number, "How long a repeat stays hidden"), TimeOptions,
+			"Counted from the last time the line was shown.  After that the line is shown once more and the count starts"
+			.. " again.  With Forever a line is shown once and its repeats stay hidden.  Spam Folder remembers up to "
+			.. ("%d,%03d"):format(MAX_SEEN / 1000, MAX_SEEN % 1000) .. " different lines, also through a logout; when there"
+			.. " are more, the oldest are shown once more.  /spamfolder <minutes> sets any other time.")
 	end
-	S.CreateSlider(Category, Proxy("minutes", S.VarType.Number, "Minutes a repeat stays hidden"), Options,
-		"Counted from the last time the line was shown.  After that the line is shown once more and the count starts again.")
 	ButtonRow("Lines seen so far", "Forget them", function()
 			Forget()
 			print("Spam Folder: forgot the lines it has seen.  Every line is shown once more.")
@@ -1203,6 +1257,8 @@ SlashCmdList.SPAMFOLDER = function(Message)
 		Set("button", not DB.button)
 		print("Spam Folder: the minimap button is " .. (DB.button and "shown." or "hidden."))
 		return
+	elseif Message == "forever" then
+		Set("minutes", 0)
 	elseif tonumber(Message) then
 		Set("minutes", math.max(MIN_MINUTES, math.min(MAX_MINUTES, math.floor(tonumber(Message)))))
 	end

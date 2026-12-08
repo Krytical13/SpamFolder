@@ -389,7 +389,9 @@ def with_spam_tab():
     check("minutes", ("for 10 minutes" in g.slash("10"), g.SpamFolderDB.minutes), (True, 10))
     at(44)
     check("eleven minutes later with 10 set", g.chat("CHANNEL", AD, "Seller", 34), False)
-    check("minutes kept in range", ("for 5 minutes" in g.slash("1"), "for 240 minutes" in g.slash("9999")), (True, True))
+    check("minutes kept in range", ("for 5 minutes" in g.slash("1"), "for 30 days" in g.slash("99999")), (True, True))
+    check("said in hours and days where that fits", ("for 90 minutes" in g.slash("90"), "for 1 day" in g.slash("1440"),
+          "for 4 hours" in g.slash("240")), (True, True, True))
 
     count = len(g.sent)
     g.SpamFolderDB.list = False
@@ -563,6 +565,59 @@ def through_a_reload():
     check("the game's own chat tab gets the line too", (len(g.first_lines[3]), "type /spamfolder" in g.first_lines[3][1].line), (1, True))
     lua, g = fresh("game_windows()")
     check("no tab yet: no line anywhere", [len(g.first_lines[i]) for i in range(1, 5)], [0, 0, 0, 0])
+
+
+def longer_and_forever():
+    """A repeat can stay hidden for days or for good, and what was shown is remembered up to a limit."""
+    lua, g = fresh(WITH_TAB)
+    check("the times to choose from", [(o.value, o.label) for o in g.rows[3].options().values()],
+          [(5, "5 minutes"), (10, "10 minutes"), (15, "15 minutes"), (30, "30 minutes"), (60, "1 hour"), (120, "2 hours"),
+           (240, "4 hours"), (480, "8 hours"), (1440, "1 day"), (4320, "3 days"), (10080, "7 days"), (43200, "30 days"), (0, "Forever")])
+    g.slash("45")
+    check("a time of one's own is listed in its place", [(o.value, o.label) for o in g.rows[3].options().values()][3:6],
+          [(30, "30 minutes"), (45, "45 minutes"), (60, "1 hour")])
+    check("30 days", "stays hidden for 30 days." in g.slash("43200"), True)
+    g.chat("CHANNEL", AD, "Seller", 1)
+    g.now = 1000 + 29 * 86400
+    check("29 days later a repeat is hidden", g.chat("CHANNEL", AD, "Seller", 2), True)
+    g.now = 1000 + 30 * 86400
+    check("30 days after it was shown it is shown again", (g.chat("CHANNEL", AD, "Seller", 3), g.chat("CHANNEL", AD, "Seller", 4)), (False, True))
+
+    lua, g = fresh(WITH_TAB)
+    check("forever", ("stays hidden forever." in g.slash("forever"), g.SpamFolderDB.minutes), (True, 0))
+    g.chat("CHANNEL", AD, "Seller", 1)
+    g.chat("SAY", "selling ports to every city", "Mage", 2)
+    g.now, g.clock = 1000 + 400 * 86400, 1000000 + 400 * 86400
+    check("a repeat more than a year later is hidden", g.chat("CHANNEL", AD, "Seller", 3), True)
+    g.fire("PLAYER_LOGOUT")
+    check("saved: a line sent once as its time alone, a repeated one with its count",
+          lua.eval('(function() local n, t = 0, 0 for _, v in pairs(SpamFolderDB.seen) do if type(v) == "number" then n = n + 1'
+                   ' elseif v.n == 2 then t = t + 1 end end return n * 10 + t end)()'), 11)
+    g.again(False, 50, 1000000 + 900 * 86400)
+    check("and after a relog much later", (g.chat("CHANNEL", AD, "Seller", 4), g.chat("SAY", "selling ports to every city", "Mage", 5)),
+          (True, True))
+    g.settings.SPAMFOLDER_MINUTES.SetValue(g.settings.SPAMFOLDER_MINUTES, 30)
+    check("back to 30 minutes in the options: its time is long over", (g.chat("CHANNEL", AD, "Seller", 6), "for 30 minutes" in g.slash("status")),
+          (False, True))
+    g.settings.SPAMFOLDER_MINUTES.SetValue(g.settings.SPAMFOLDER_MINUTES, 0)
+    check("Forever chosen in the options", "stays hidden forever." in g.slash("status"), True)
+
+    # more lines than are remembered: the oldest are forgotten, and the game does not hang over it
+    lua, g = fresh(WITH_TAB)
+    g.slash("forever")
+    lua.execute('for i = 1, 13000 do now = 1000 + i chat("CHANNEL", "LFM some dungeon run number " .. i .. " need all roles", "L" .. i, 1000 + i) end')
+    check("forever, 13,000 different lines: the newest are remembered, the oldest are not",
+          (g.chat("CHANNEL", "LFM some dungeon run number 13000 need all roles", "L13000", 20000),
+           g.chat("CHANNEL", "LFM some dungeon run number 9000 need all roles", "L9000", 20001),
+           g.chat("CHANNEL", "LFM some dungeon run number 1 need all roles", "L1", 20002)), (True, True, False))
+
+    lua, g = fresh(WITH_TAB + ' SpamFolderDB = { welcomed = true, minutes = 0, seen = {} }'
+                   ' for i = 1, 11990 do SpamFolderDB.seen["k" .. i] = 1000000 - 100000 + i end')
+    lua.execute('for i = 1, 500 do now, clock = 1000 + i, 1000000 + i chat("CHANNEL", "WTS some other thing number " .. i .. " whisper me", "W" .. i, 100 + i) end')
+    g.fire("PLAYER_LOGOUT")
+    check("at most 12,000 lines are kept through a logout: the newest",
+          (lua.eval('(function() local n = 0 for _ in pairs(SpamFolderDB.seen) do n = n + 1 end return n end)()'),
+           g.SpamFolderDB.seen.k490, g.SpamFolderDB.seen.k491), (12000, None, 900491))
 
 
 def closer_to_the_game():
@@ -1282,7 +1337,7 @@ def minimap_and_options():
     check("options page", [(r.kind, r.name) for r in g.rows.values()], [
         ("header", "Repeated lines"),
         ("checkbox", "Hide repeated chat lines"),
-        ("slider", "Minutes a repeat stays hidden"),
+        ("dropdown", "How long a repeat stays hidden"),
         ("button", "Lines seen so far"),
         ("header", "Where repeats are hidden"),
         ("checkbox", "In channels"),
@@ -1323,6 +1378,7 @@ without_spam_tab()
 game_chat()
 counts_reset_switches()
 through_a_reload()
+longer_and_forever()
 closer_to_the_game()
 own_list()
 folder()
