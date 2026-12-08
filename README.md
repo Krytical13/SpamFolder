@@ -27,7 +27,8 @@ and a note of how often that player has sent the line. It has one line per playe
 again, the newer line takes the place of the earlier one, with the count as it is then.
 
 - The game's own chat, and addons that keep its chat windows: a chat window named Spam is set up at the first login
-  and appears after one reload, which the introduction offers as a button.
+  and appears after one reload, which the introduction offers as a button. When the game builds the tab by itself a
+  moment later, the request to reload is taken back.
 - Chattynator: the tab is added to the first chat window by itself.
 - A tab you close stays closed; the options page or `/spamfolder tab` brings it back. A tab or window named Spam that
   you made yourself is used as it is.

@@ -345,6 +345,9 @@ local function EnsureTab(Force)
 	if Ok and Done then
 		Tally[Key] = true
 		Asked = true
+		-- (the game may yet build the tab by itself: see TabArrived)
+		Frame:RegisterEvent("UPDATE_CHAT_WINDOWS")
+		Frame:RegisterEvent("UPDATE_FLOATING_CHAT_WINDOWS")
 		print("Spam Folder: the lines it hides will be listed in a chat tab named " .. TAB_NAME
 			.. ".  The tab appears after /reload or at your next login.")
 		-- At the first login the introduction offers the reload.
@@ -1208,6 +1211,30 @@ local function RegisterOptions()
 	S.RegisterAddOnCategory(Category)
 end
 
+-- The tab starts every session empty: one line says what it is for.
+local function FirstLine()
+	if not HasTab() then return end
+	ToSpamTab("Hidden repeats are listed here as they happen.  Everything hidden earlier is in the folder:"
+		.. " click the minimap button or type /spamfolder.", 0.6, 0.6, 0.6)
+end
+
+-- The game sets its chat windows up again when the character's chat settings arrive from its server, which at a login
+-- can be after the tab was asked for.  The tab is then there without a reload, so the request for one is taken back.
+local function TabArrived()
+	if not Asked or not GameTab() then return end
+	Asked = false
+	Frame:UnregisterEvent("UPDATE_CHAT_WINDOWS")
+	Frame:UnregisterEvent("UPDATE_FLOATING_CHAT_WINDOWS")
+	local Hide, Visible = _G.StaticPopup_Hide, _G.StaticPopup_Visible
+	if Hide then Hide("SPAMFOLDER_RELOAD") end
+	if Hide and Visible and Visible("SPAMFOLDER_WELCOME") then -- the introduction again, without the reload
+		Hide("SPAMFOLDER_WELCOME")
+		Welcome()
+	end
+	print("Spam Folder: the chat tab named " .. TAB_NAME .. " is there now.  No reload is needed.")
+	FirstLine()
+end
+
 Frame:RegisterEvent("ADDON_LOADED")
 Frame:RegisterEvent("PLAYER_LOGIN")
 Frame:RegisterEvent("PLAYER_ENTERING_WORLD")
@@ -1234,11 +1261,7 @@ Frame:SetScript("OnEvent", function(_, Event, Name)
 		if C_Timer and C_Timer.After then
 			C_Timer.After(3, function()
 				EnsureTab(false)
-				-- The tab starts every session empty: one line says what it is for.
-				if HasTab() then
-					ToSpamTab("Hidden repeats are listed here as they happen.  Everything hidden earlier is in the folder:"
-						.. " click the minimap button or type /spamfolder.", 0.6, 0.6, 0.6)
-				end
+				FirstLine()
 				Greet()
 			end)
 		end
@@ -1255,6 +1278,11 @@ Frame:SetScript("OnEvent", function(_, Event, Name)
 			Greeting = nil
 			Greet()
 		end
+		return
+	end
+	if Event == "UPDATE_CHAT_WINDOWS" or Event == "UPDATE_FLOATING_CHAT_WINDOWS" then
+		-- After the chat windows have dealt with it.
+		if C_Timer and C_Timer.After then C_Timer.After(0, TabArrived) else TabArrived() end
 		return
 	end
 	if Name ~= AddonName or DB then

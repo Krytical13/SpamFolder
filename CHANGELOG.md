@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.6.1
+
+- The game's own chat: at a login the game sometimes builds the Spam tab by itself, a moment after Spam Folder asked
+  for it. The request to reload is then taken back, since the tab is already there.
+
 ## 1.6.0
 
 - A repeat can stay hidden for longer. The time is now a list from 5 minutes to 30 days, and Forever: a line is then

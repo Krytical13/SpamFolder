@@ -24,7 +24,10 @@ clock, popups, reloaded, NS = 1000000, {}, false, {}
 function time() return clock end
 date, tinsert, UISpecialFrames = os.date, table.insert, {}
 StaticPopupDialogs = {}
-function StaticPopup_Show(name) popups[#popups + 1] = name end
+visible = {}
+function StaticPopup_Show(name) popups[#popups + 1] = name visible[name] = true end
+function StaticPopup_Hide(name) visible[name] = nil end
+function StaticPopup_Visible(name) return visible[name] end
 function ReloadUI() reloaded = true end
 C_AddOns = { GetAddOnMetadata = function(_, field) return field == "Version" and "9.9.9" or "https://example.test/spam-folder" end }
 function ButtonFrameTemplate_HidePortrait() end
@@ -676,6 +679,38 @@ def one_line_per_message():
     g.chat("SAY", "selling ports to every city", "Mage", 7)
     check("a replaced line it has not drawn yet: no redraw is asked for",
           (shows(lua.table_from({"text": g.sent[4].line, "id": "l5"})), len(g.invalidated)), (False, 1))
+
+
+def tab_without_a_reload():
+    """The game builds the tab by itself when its chat settings arrive after the tab was asked for: no reload then."""
+    def told():
+        return len([p for p in g.printed.values() if "No reload is needed" in str(p)])
+
+    lua, g = fresh("game_windows() SpamFolderDB = { welcomed = true }")
+    check("asked for, with the dialog that offers the reload",
+          (g.stored[3].name, list(g.popups.values()), g.visible.SPAMFOLDER_RELOAD, "appears after /reload" in g.slash("status")),
+          ("Spam", ["SPAMFOLDER_RELOAD"], True, True))
+    g.fire("UPDATE_CHAT_WINDOWS")
+    check("the game's windows are as they were: nothing changes", (g.visible.SPAMFOLDER_RELOAD, told()), (True, 0))
+    g.rebuild()
+    g.fire("UPDATE_CHAT_WINDOWS")
+    check("the game built the tab: the dialog goes, and the player is told",
+          (g.visible.SPAMFOLDER_RELOAD, "listed in the chat tab named Spam" in g.slash("status"), told(), len(g.ChatFrame3.lines),
+           "Hidden repeats are listed here" in g.ChatFrame3.lines[1].line), (None, True, 1, 1, True))
+    g.chat("YELL", AD, "Seller", 1)
+    check("and hidden lines are listed there", (g.chat("YELL", AD, "Seller", 2), len(g.ChatFrame3.lines)), (True, 2))
+    g.fire("UPDATE_FLOATING_CHAT_WINDOWS")
+    check("said once", (told(), len(g.ChatFrame3.lines)), (1, 2))
+
+    lua, g = fresh("game_windows()")
+    first = g.StaticPopupDialogs.SPAMFOLDER_WELCOME
+    check("first login: the introduction offers the reload", (first.button1, "appears after a reload" in first.text), ("Reload now", True))
+    g.rebuild()
+    g.fire("UPDATE_FLOATING_CHAT_WINDOWS")
+    plain = g.StaticPopupDialogs.SPAMFOLDER_WELCOME
+    check("the tab came by itself: the introduction no longer does",
+          (plain.button1, "reload" in plain.text.lower(), "listed in the chat tab named Spam" in plain.text, g.visible.SPAMFOLDER_WELCOME,
+           list(g.popups.values())), ("Okay", False, True, True, ["SPAMFOLDER_WELCOME", "SPAMFOLDER_WELCOME"]))
 
 
 def closer_to_the_game():
@@ -1438,6 +1473,7 @@ counts_reset_switches()
 through_a_reload()
 longer_and_forever()
 one_line_per_message()
+tab_without_a_reload()
 closer_to_the_game()
 own_list()
 folder()
