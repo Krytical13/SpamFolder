@@ -17,6 +17,7 @@ SOURCES = [(name, (ADDON / name).read_text(encoding="utf-8")) for name in FILES]
 STUBS = """
 now, filters, frames, printed, secret, group, later, sent = 1000, {}, {}, {}, {}, {}, {}, {}
 combat, refreshes, active_box = false, 0, nil
+tab_filters, invalidated = {}, {}
 menus, rows, settings, opened, cursor = {}, {}, {}, nil, { 0, 0 }
 function GetTime() return now end
 clock, popups, reloaded, NS = 1000000, {}, false, {}
@@ -240,8 +241,12 @@ function chattynator(windows)
       return out
     end,
     AddMessageToWindowAndTab = function(w, t, line, r, g, b) sent[#sent + 1] = { w = w, t = t, line = line, r = r, g = g, b = b } end,
-    AddFilter = function() refreshes = refreshes + 1 end,
-    RemoveFilter = function() refreshes = refreshes + 1 end,
+    AddFilter = function(fn, w, t) refreshes = refreshes + 1 tab_filters[w .. "_" .. t] = fn end,
+    RemoveFilter = function(fn, w, t)
+      refreshes = refreshes + 1
+      if tab_filters[w .. "_" .. t] == fn then tab_filters[w .. "_" .. t] = nil end
+    end,
+    InvalidateMessage = function(id) invalidated[#invalidated + 1] = id end,
   } }
 end
 function tab(name, extra)
@@ -259,6 +264,13 @@ function game_windows(free)
   for i = 1, 10 do
     local f = { id = i, lines = {} }
     function f:AddMessage(line, r, g, b) self.lines[#self.lines + 1] = { line = line, r = r, g = g, b = b } end
+    function f:RemoveMessagesByPredicate(gone)
+      local kept = {}
+      for _, l in ipairs(self.lines) do
+        if not gone(l.line, l.r, l.g, l.b) then kept[#kept + 1] = l end
+      end
+      self.lines = kept
+    end
     function f:IsShown() return self.shown or false end
     _G["ChatFrame" .. i] = f
     stored[i] = { name = free == false and "Tab" or "", shown = free == false, groups = {}, channels = {} }
@@ -618,6 +630,52 @@ def longer_and_forever():
     check("at most 12,000 lines are kept through a logout: the newest",
           (lua.eval('(function() local n = 0 for _ in pairs(SpamFolderDB.seen) do n = n + 1 end return n end)()'),
            g.SpamFolderDB.seen.k490, g.SpamFolderDB.seen.k491), (12000, None, 900491))
+
+
+def one_line_per_message():
+    """The Spam tab has one line per player and text: a newer line about it takes the place of the earlier one."""
+    lua, g = fresh('game_windows() stored[3] = { name = "Spam", shown = true, docked = 3, groups = {}, channels = {} } rebuild()'
+                   ' SpamFolderCharDB = { game = true }')
+
+    def tab_lines():
+        return [l.line for l in g.ChatFrame3.lines.values()]
+
+    for line in range(1, 5):
+        g.chat("CHANNEL", AD, "Seller", line)
+    g.chat("SAY", "selling ports to every city", "Mage", 5)
+    g.chat("SAY", "selling ports to every city", "Mage", 6)
+    g.chat("CHANNEL", AD, "Seller", 7)
+    lines = tab_lines()
+    check("the game's chat: one line for each, the newest, with the count by then",
+          (len(lines), lines[0].endswith("selling ports to every city" + note(2)), lines[1].endswith(AD + note(5)), lines[1].startswith("12:00 ")),
+          (2, True, True, True))
+    g.chat("CHANNEL", AD, "Other", 8)
+    g.chat("CHANNEL", AD, "Other", 9)
+    check("the same text from another player has its own line", len(tab_lines()), 3)
+    g.ChatFrame3.RemoveMessagesByPredicate = None
+    g.chat("CHANNEL", AD, "Seller", 10)
+    check("a chat window that cannot take a line out: the line is added as before", len(tab_lines()), 4)
+
+    lua, g = fresh('chattynator({ { tabs = { tab("GENERAL", { invert = true }), tab("Spam", { addons = { SpamFolder = true } }) } } })')
+    g.chat("CHANNEL", AD, "Seller", 1)
+    g.chat("CHANNEL", AD, "Seller", 2)
+    check("Chattynator: nothing is asked of it for a single line", (len(g.sent), g.tab_filters["1_2"]), (1, None))
+    g.chat("CHANNEL", AD, "Seller", 3)
+    shows = g.tab_filters["1_2"]
+    first, second = g.sent[1].line, g.sent[2].line
+    check("a second line about it: Chattynator is told which lines the tab shows",
+          (shows(lua.table_from({"text": first, "id": "l1"})), shows(lua.table_from({"text": second, "id": "l2"})),
+           shows(lua.table_from({"text": "a line of another addon", "id": "l3"})), shows(None), len(g.invalidated)),
+          (False, True, True, True, 0))
+    g.chat("CHANNEL", AD, "Seller", 4)
+    check("the replaced line was on screen: Chattynator is told to draw its lines again",
+          (shows(lua.table_from({"text": second, "id": "l2"})), shows(lua.table_from({"text": g.sent[3].line, "id": "l4"})),
+           list(g.invalidated.values())), (False, True, ["l2"]))
+    g.chat("SAY", "selling ports to every city", "Mage", 5)
+    g.chat("SAY", "selling ports to every city", "Mage", 6)
+    g.chat("SAY", "selling ports to every city", "Mage", 7)
+    check("a replaced line it has not drawn yet: no redraw is asked for",
+          (shows(lua.table_from({"text": g.sent[4].line, "id": "l5"})), len(g.invalidated)), (False, 1))
 
 
 def closer_to_the_game():
@@ -1379,6 +1437,7 @@ game_chat()
 counts_reset_switches()
 through_a_reload()
 longer_and_forever()
+one_line_per_message()
 closer_to_the_game()
 own_list()
 folder()

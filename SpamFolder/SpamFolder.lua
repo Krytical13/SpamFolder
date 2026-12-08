@@ -17,6 +17,7 @@ local MIN_MINUTES, MAX_MINUTES = 5, 43200 -- (30 days)
 local MINUTE_CHOICES = { 5, 10, 15, 30, 60, 120, 240, 480, 1440, 4320, 10080, 43200, 0 }
 local MAX_LINES, MAX_KEYS, MAX_CHOSEN, MAX_RECORDS = 1024, 3000, 500, 2000
 local MAX_SEEN = MAX_KEYS * 4 -- how many shown lines are remembered at most
+local MAX_STALE = 2000 -- how many replaced lines of the Spam tab are remembered, for Chattynator
 -- How long a hidden line stays in the folder, in days.
 local KEEP_CHOICES = {
 	{ 0, "Until I log out" }, { 1, "1 day" }, { 3, "3 days" }, { 7, "7 days" }, { 14, "14 days" }, { 30, "30 days" },
@@ -397,10 +398,52 @@ local function Note(Chosen, Count)
 	return " |c" .. NOTE_COLOUR .. "(" .. Words .. ")|r"
 end
 
-local function ToSpamTab(Line, R, G, B)
+-- The tab has one line per player and text.  When that line is hidden again, the line the tab already has about it
+-- is taken out, and the new one, which says how often the line has been sent by now, is added at the bottom.
+local TabLine = {} -- player and text -> its line in the tab
+local InTab = {} -- Chattynator: a line in the tab -> true, or what Chattynator calls it once it has drawn it
+local Replaced, Ring2, Ring2At = {}, {}, 0 -- Chattynator: the lines a newer one replaced
+local Watched, Redraw = {}, false -- Chattynator: the tabs it asks us about, and whether a redraw is on its way
+
+-- Chattynator keeps every line it was given and asks, for each line of the tab it is about to draw, whether to show it.
+local function ChattyShows(Data)
+	local Text = type(Data) == "table" and Data.text
+	if not Readable(Text) or type(Text) ~= "string" then return true end
+	if Replaced[Text] then return false end
+	if InTab[Text] and type(Data.id) == "string" then InTab[Text] = Data.id end
+	return true
+end
+
+local function ChattyReplace(API, WindowIndex, TabIndex, Old)
+	if not API.AddFilter then return end
+	Ring2At = Ring2At % MAX_STALE + 1
+	if Ring2[Ring2At] then Replaced[Ring2[Ring2At]] = nil end
+	Ring2[Ring2At], Replaced[Old] = Old, true
+	local Name, Known = WindowIndex .. "_" .. TabIndex, InTab[Old]
+	InTab[Old] = nil
+	if not Watched[Name] then
+		Watched[Name] = pcall(API.AddFilter, ChattyShows, WindowIndex, TabIndex) -- (Chattynator draws the tab again on this)
+		return
+	end
+	-- The replaced line is on screen.  Chattynator draws its lines again when told that one of them changed; it is told
+	-- a moment later, because it leaves that out while it is busy with a line that was just added.
+	if type(Known) ~= "string" or Redraw or not API.InvalidateMessage or not (C_Timer and C_Timer.After) then return end
+	Redraw = true
+	C_Timer.After(0.2, function()
+		Redraw = false
+		pcall(API.InvalidateMessage, Known)
+	end)
+end
+
+-- Key: the player and text the line is about.  Without it the line is only added.
+local function ToSpamTab(Line, R, G, B, Key)
 	if not DB or not DB.list then return end
+	local Old = Key and TabLine[Key]
+	if Key then TabLine[Key] = Line end
 	local API, WindowIndex, TabIndex = ChattyTab()
 	if API then
+		if Old then ChattyReplace(API, WindowIndex, TabIndex, Old) end
+		if Key then InTab[Line] = true end
 		-- Chattynator names the sending addon from its caller, so the call sits in a function of this file.
 		pcall(function()
 			API.AddMessageToWindowAndTab(WindowIndex, TabIndex, Line, R, G, B)
@@ -409,7 +452,15 @@ local function ToSpamTab(Line, R, G, B)
 	end
 	if ChattyAPI() then return end -- Chattynator without the tab: the game's own windows are not on screen
 	local Chat = GameTab()
-	if Chat then Chat:AddMessage(Stamp() .. Line, R, G, B) end
+	if not Chat then return end
+	if Old and Chat.RemoveMessagesByPredicate then
+		-- The game's own way to take a line out of a chat window.  The line may have a time in front of it.
+		pcall(Chat.RemoveMessagesByPredicate, Chat, function(Text)
+			local Ok, At = pcall(string.find, Text, Old, 1, true)
+			return Ok and At ~= nil
+		end)
+	end
+	Chat:AddMessage(Stamp() .. Line, R, G, B)
 end
 
 ---------------------------------------------------------------------------------------------------------------------
@@ -498,9 +549,9 @@ local function Filter(_, Event, Message, Sender, _, ChannelName, _, Flag, _, Cha
 		Line = Line .. Note(Chosen, Count)
 		-- After the chat window has finished with the line that is being hidden.
 		if C_Timer and C_Timer.After then
-			C_Timer.After(0, function() ToSpamTab(Line, R, G, B) end)
+			C_Timer.After(0, function() ToSpamTab(Line, R, G, B, Key) end)
 		else
-			ToSpamTab(Line, R, G, B)
+			ToSpamTab(Line, R, G, B, Key)
 		end
 		return Remember(LineID, true, Key, Sender, Message)
 	end
@@ -1118,7 +1169,8 @@ local function RegisterOptions()
 	Header("The " .. TAB_NAME .. " tab")
 	Checkbox("list", "List hidden lines in a chat tab named " .. TAB_NAME,
 		"The hidden lines go to a chat tab named " .. TAB_NAME .. ", which Spam Folder adds by itself, until you log out or"
-		.. " reload.  Each line says how often its player has sent it.  A tab you close stays closed.")
+		.. " reload.  The tab has one line per player and text: when that line is hidden again, the newer line takes the"
+		.. " place of the earlier one and says how often its player has sent it.  A tab you close stays closed.")
 	ButtonRow("A closed " .. TAB_NAME .. " tab", "Add it again", function()
 			local Told = AddTabAgain()
 			if Told then print(Told) end

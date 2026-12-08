@@ -23,7 +23,8 @@ On CurseForge: https://www.curseforge.com/wow/addons/spam-folder
 ## Where the hidden lines go
 
 **The Spam tab** is the running list: every hidden line as chat would have shown it, with the player's name clickable
-and a note of how often that player has sent the line since you logged in.
+and a note of how often that player has sent the line. It has one line per player and text: when that line is hidden
+again, the newer line takes the place of the earlier one, with the count as it is then.
 
 - The game's own chat, and addons that keep its chat windows: a chat window named Spam is set up at the first login
   and appears after one reload, which the introduction offers as a button.

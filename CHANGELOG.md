@@ -7,6 +7,9 @@
 - For the long times Spam Folder remembers up to 12,000 different lines, also through a logout. When there are more,
   the oldest are shown once more.
 - `/spamfolder forever` sets Forever, and `/spamfolder <minutes>` takes any time up to 30 days.
+- The Spam tab has one line per player and text. When that line is hidden again, the newer line takes the place of the
+  earlier one and says how often it has been sent by now. (Every repeat used to add a line, so the tab showed the same
+  text again and again, each with its own count.)
 
 ## 1.5.0
 
