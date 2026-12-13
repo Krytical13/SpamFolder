@@ -124,6 +124,9 @@ function CreateFrame(kind, name, parent)
   return f
 end
 Minimap = widget("Frame", "Minimap")
+SettingsPanel = widget("Frame", "SettingsPanel") -- the game's options window
+SettingsPanel.shown = false
+function HideUIPanel(frame) frame:Hide() end
 GameTooltip = { lines = {} }
 function GameTooltip:SetOwner(owner, anchor) self.owner, self.anchor, self.link, self.lines = owner, anchor, nil, {} end
 function GameTooltip:SetHyperlink(link) if link == "item:0" then error("not a link the tooltip knows") end self.link = link end
@@ -173,12 +176,6 @@ function Settings.CreateDropdown(category, setting, options, tooltip)
   rows[#rows + 1] = { kind = "dropdown", name = setting.name, setting = setting, tooltip = tooltip, options = options }
 end
 function Settings.RegisterAddOnCategory(category) registered = category.name end
-subpages = {} -- the pages of its own the addon put under its page
-function Settings.RegisterCanvasLayoutSubcategory(parent, frame, name)
-  local page = { name = name, parent = parent, frame = frame, GetID = function() return 78 end }
-  subpages[#subpages + 1] = page
-  return page
-end
 function Settings.OpenToCategory(id) opened = id end
 function CreateSettingsListSectionHeaderInitializer(text) return { kind = "header", name = text } end
 function CreateSettingsButtonInitializer(name, text, click, tooltip, tags)
@@ -946,18 +943,21 @@ def phrases():
     check("not looked at in /say: nothing is hidden there", g.chat("SAY", "tank for hire, cheap", "Fifth", 18), False)
     g.SpamFolderDB.say = True
 
-    # the list as a page of the game's options
-    check("the page is not made before it is shown", (g.subpages[1].name, g.subpages[1].parent.name, g.SpamFolderPhrasesList),
-          ("Phrases", "Spam Folder", None))
+    # the list in the folder window
+    check("the folder window is not made yet", g.SpamFolderFrame, None)
+    g.SettingsPanel.shown = True
     g.rows[18].click()
-    check("the button on the options page opens it", (g.rows[18].text, g.opened), ("Open the list", 78))
-    page = g.SpamFolderPhrases
-    page.Show(page)
-    page.scripts.OnShow(page)
-    box, add, listed = g.SpamFolderPhrasesBox, g.SpamFolderPhrasesAdd, g.SpamFolderPhrasesList
+    frame, switch, words, lines = g.SpamFolderFrame, g.SpamFolderFrameSwitch, g.SpamFolderFramePhrases, g.SpamFolderFrameList
+    check("the button on the options page closes the options and opens the folder on the phrases",
+          (g.rows[18].text, g.SettingsPanel.shown, frame.shown, words.shown, switch.text),
+          ("Open the list", False, True, True, "Hidden lines"))
+    check("the hidden lines and what belongs to them are out of sight",
+          [g[name].shown for name in ("SpamFolderFrameList", "SpamFolderFrameSearch", "SpamFolderFrameOnly", "SpamFolderFramePane",
+                                      "SpamFolderFrameScrollBar", "SpamFolderFrameEmpty", "SpamFolderFrameSort_name")], [False] * 7)
+    box, add, listed = g.SpamFolderFramePhraseBox, g.SpamFolderFramePhraseAdd, g.SpamFolderFramePhraseList
 
     def state():
-        return [row.phrase for row in listed.rows.values()], page.count.text, page.note.text
+        return [row.phrase for row in listed.rows.values()], words.count.text, words.said.text
 
     check("it lists the phrases, the newest on top", state(), (["tank for hire", "boost*"], "Your phrases (2 of 50)", ""))
     box.text = "  WTS "
@@ -969,13 +969,14 @@ def phrases():
     box.scripts.OnEnterPressed(box)
     check("Enter in the box does too", (state()[0][0], state()[2], g.chat("SAY", "healer for hire, cheap", "Sixth", 19)),
           ("for hire", '"for hire" is on the list.', True))
+    check("a line hidden meanwhile leaves the phrases in view", (lines.rows, words.shown), (None, True))
     box.text = "x"
     add.scripts.OnClick(add)
-    check("too short: said on the page, the box is kept", (state()[1:], box.text),
+    check("too short: said in the window, the box is kept", (state()[1:], box.text),
           (("Your phrases (4 of 50)", "A phrase has 2 to 60 characters."), "x"))
     box.text = "wts"
     add.scripts.OnClick(add)
-    check("already there: said on the page", state()[2], '"wts" is already on your list of phrases.')
+    check("already there: said in the window", state()[2], '"wts" is already on your list of phrases.')
     row = lua.eval('CreateFrame("Frame")')
     listed.view.fill(row, listed.rows[1])
     check("a row has the phrase and a button", (listed.view.kind, row.text.text, row.remove.text), ("Frame", "for hire", "Remove"))
@@ -984,20 +985,33 @@ def phrases():
     check("the button takes the phrase off", (state(), g.chat("SAY", "healer for hire, cheap", "Seventh", 20), len(g.printed) - count),
           ((["wts", "tank for hire", "boost*"], "Your phrases (3 of 50)", '"for hire" was taken off.'), False, 0))
     g.slash("block gdkp")
-    check("a phrase added by command shows on the open page", state()[0][0], "gdkp")
-    page.Hide(page)
+    check("a phrase added by command shows in the open window", state()[0][0], "gdkp")
+
+    switch.scripts.OnClick(switch)
+    held = lua.eval("(function() local n = 0 for _ in pairs(SpamFolderDB.records) do n = n + 1 end return n end)()")
+    check("the button at the bottom goes back to the hidden lines",
+          (switch.text, words.shown, lines.shown, g.SpamFolderFrameSearch.shown, len(list(lines.rows.values())) == held, held > 0),
+          ("Phrases", False, True, True, True, True))
     for phrase in ("gdkp", "wts", "boost*", "tank for hire"):
         g.slash("unblock " + phrase)
-    page.Show(page)
-    page.scripts.OnShow(page)
-    check("an empty list says so", state(), ([], "No phrases yet, so no line is hidden for its words.", ""))
+    switch.scripts.OnClick(switch)
+    check("and to the phrases again: an empty list says so", (switch.text, lines.shown, state()),
+          ("Hidden lines", False, ([], "No phrases yet, so no line is hidden for its words.", "")))
     for index in range(1, 61):
         said = g.slash("block phrase %d" % index)
     check("the list holds fifty", (len(g.SpamFolderDB.phrases), said, state()[1]),
           (50, "Spam Folder: your list of phrases is full (50).", "Your phrases (50 of 50)"))
     box.text = "one more"
     add.scripts.OnClick(add)
-    check("a full list: said on the page", state()[2], "Your list of phrases is full (50).")
+    check("a full list: said in the window", state()[2], "Your list of phrases is full (50).")
+    g.NS.ToggleFolder()
+    g.NS.ToggleFolder()
+    check("closed and opened again, the folder shows the hidden lines", (frame.shown, switch.text, words.shown, lines.shown),
+          (True, "Phrases", False, True))
+    g.SettingsPanel.shown, g.combat = True, True
+    g.rows[18].click()
+    check("in a fight the options are left open", (g.SettingsPanel.shown, words.shown), (True, True))
+    g.combat = False
 
     lua, g = fresh(WITH_TAB + ' SpamFolderDB = { welcomed = true, phrases = { "hr", "HR", "x", 5 } }')
     check("kept between sessions, and tidied", (list(g.SpamFolderDB.phrases.values()), g.chat("CHANNEL", hr, "Leader", 1)), (["hr"], True))
@@ -1437,7 +1451,8 @@ def other_addons():
     feed.OnClick(None, "LeftButton")
     check("a click opens the folder", g.SpamFolderFrame.shown, True)
     check("every part of the folder has a name", [name for name in ("SpamFolderFrameSearch", "SpamFolderFrameOnly", "SpamFolderFrameList",
-          "SpamFolderFrameScrollBar", "SpamFolderFrameEmpty", "SpamFolderFrameOptions", "SpamFolderFrameResize") if g[name] is None], [])
+          "SpamFolderFrameScrollBar", "SpamFolderFrameEmpty", "SpamFolderFrameOptions", "SpamFolderFrameSwitch", "SpamFolderFrameResize")
+          if g[name] is None], [])
     feed.OnClick(None, "RightButton")
     check("a right-click opens the options", g.opened, 77)
 

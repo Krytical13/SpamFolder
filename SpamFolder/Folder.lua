@@ -38,6 +38,7 @@ do
 end
 
 local Frame, List, Search, Only, Tally, Empty, Kept
+local OnPhrases -- the window shows the player's phrases in place of the hidden lines
 local Pane, Selected, ShowSelected -- the line that was clicked: its place above the list, its key, and what fills it
 local Listed = {} -- the lines the list shows, in its order
 local Headers = {}
@@ -91,7 +92,7 @@ end
 
 local function Refresh()
 	Pending = nil
-	if not Frame or not Frame:IsShown() then return end
+	if not Frame or not Frame:IsShown() or OnPhrases then return end
 	local Query = strtrim(Search:GetText() or ""):lower():gsub("%s+", " ")
 	local Chosen = Only:GetChecked() and true or false
 	local Rows, Total = {}, 0
@@ -410,6 +411,121 @@ local function SavePlace()
 	}
 end
 
+---------------------------------------------------------------------------------------------------------------------
+-- The player's own phrases, in the same window: a box to add a phrase, and the list with a button on each phrase that
+-- takes it off.  The button at the bottom of the window changes between the hidden lines and this.  Its parts are made
+-- the first time it is shown.
+
+local Words, Switch, LineParts
+
+local function ListPhrases()
+	if not Words or not Words:IsShown() then return end
+	local Saved, Rows = NS.Saved().phrases, {}
+	for Index = #Saved, 1, -1 do Rows[#Rows + 1] = { phrase = Saved[Index] } end -- the newest on top
+	Words.list:SetDataProvider(CreateDataProvider(Rows), ScrollBoxConstants and ScrollBoxConstants.RetainScrollPosition)
+	Words.count:SetText(#Rows == 0 and "No phrases yet, so no line is hidden for its words."
+		or ("Your phrases (%d of %d)"):format(#Rows, NS.MAX_PHRASES))
+end
+NS.PhrasesChanged = ListPhrases -- also when a phrase is added or taken off with a command
+
+local function AddTyped()
+	local Told, Added = NS.AddPhrase(Words.box:GetText())
+	if Added then
+		Words.box:SetText("")
+		Told = '"' .. Added .. '" is on the list.'
+	end
+	Words.said:SetText((Told:gsub("^Spam Folder: ", ""):gsub("^%l", string.upper)))
+end
+
+local function FillPhrase(Row, Data)
+	if not Row.text then
+		Row.text = Row:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+		Row.text:SetPoint("LEFT", 6, 0)
+		Row.text:SetPoint("RIGHT", -96, 0)
+		Row.text:SetJustifyH("LEFT")
+		Row.text:SetWordWrap(false)
+		Row.remove = CreateFrame("Button", nil, Row, "UIPanelButtonTemplate")
+		Row.remove:SetSize(84, 20)
+		Row.remove:SetPoint("RIGHT", -4, 0)
+		Row.remove:SetText(REMOVE or "Remove")
+		Row.remove:SetScript("OnClick", function()
+			local Gone = Row.phrase
+			NS.RemovePhrase(Gone)
+			Words.said:SetText('"' .. Gone .. '" was taken off.')
+		end)
+	end
+	Row.phrase = Data.phrase
+	Row.text:SetText(Data.phrase)
+end
+
+-- The box, the button and the list on the left; what a phrase does on the right, in the room a wider window gives.
+local function BuildWords()
+	Words = CreateFrame("Frame", "SpamFolderFramePhrases", Frame)
+	Words:SetPoint("TOPLEFT", Frame, "TOPLEFT", 18, -34)
+	Words:SetPoint("BOTTOMRIGHT", Frame, "BOTTOMRIGHT", -18, 32)
+	local Title = Words:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
+	Title:SetPoint("TOPLEFT", Words, "TOPLEFT", 0, -4)
+	Title:SetText("Phrases of your own")
+
+	Words.box = CreateFrame("EditBox", "SpamFolderFramePhraseBox", Words, "InputBoxTemplate")
+	Words.box:SetSize(280, 22)
+	Words.box:SetPoint("TOPLEFT", Title, "BOTTOMLEFT", 6, -12)
+	Words.box:SetAutoFocus(false)
+	Words.box:SetMaxLetters(NS.MAX_PHRASE + 2) -- and a * on either side
+	Words.box:SetScript("OnEnterPressed", AddTyped)
+	Words.box:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+	local Add = CreateFrame("Button", "SpamFolderFramePhraseAdd", Words, "UIPanelButtonTemplate")
+	Add:SetSize(100, 22)
+	Add:SetPoint("LEFT", Words.box, "RIGHT", 8, 0)
+	Add:SetText(ADD or "Add")
+	Add:SetScript("OnClick", AddTyped)
+	Words.said = Words:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall") -- what the last click did
+	Words.said:SetPoint("TOPLEFT", Words.box, "BOTTOMLEFT", -6, -8)
+	Words.said:SetWidth(410)
+	Words.said:SetHeight(12)
+	Words.said:SetJustifyH("LEFT")
+	Words.said:SetWordWrap(false)
+	Words.count = Words:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+	Words.count:SetPoint("TOPLEFT", Words.said, "BOTTOMLEFT", 0, -10)
+
+	Words.list = CreateFrame("Frame", "SpamFolderFramePhraseList", Words, "WowScrollBoxList")
+	Words.list:SetPoint("TOPLEFT", Words.count, "BOTTOMLEFT", 0, -6)
+	Words.list:SetPoint("BOTTOMLEFT", Words, "BOTTOMLEFT", 0, 0)
+	Words.list:SetWidth(400)
+	local Bar = CreateFrame("EventFrame", "SpamFolderFramePhraseScrollBar", Words, "MinimalScrollBar")
+	Bar:SetPoint("TOPLEFT", Words.list, "TOPRIGHT", 6, 0)
+	Bar:SetPoint("BOTTOMLEFT", Words.list, "BOTTOMRIGHT", 6, 0)
+	local View = CreateScrollBoxListLinearView()
+	View:SetElementExtent(24)
+	View:SetElementInitializer("Frame", FillPhrase)
+	ScrollUtil.InitScrollBoxListWithScrollBar(Words.list, Bar, View)
+
+	local Intro = Words:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+	Intro:SetPoint("TOPLEFT", Words, "TOPLEFT", 450, -34)
+	Intro:SetPoint("RIGHT", Words, "RIGHT", 0, 0)
+	Intro:SetJustifyH("LEFT")
+	Intro:SetJustifyV("TOP")
+	Intro:SetText("A chat line that has one of your phrases is hidden the first time it is said, and listed in the folder"
+		.. " like a repeat, marked with the phrase.\n\nSpam Folder brings no phrases of its own: nothing is hidden for its"
+		.. " words until you add one.\n\nA phrase counts as whole words: hr does not hide \"three\".\n\nA * stands for any"
+		.. " ending or beginning: boost* also hides boosting.\n\nYour own lines and those of your group are always shown.")
+end
+
+-- The window with the hidden lines (Phrases false) or with the player's phrases.
+local function ShowView(Phrases)
+	OnPhrases = Phrases and true or false
+	if OnPhrases and not Words then BuildWords() end
+	for _, Part in ipairs(LineParts) do Part:SetShown(not OnPhrases) end
+	if Words then Words:SetShown(OnPhrases) end
+	Switch:SetText(OnPhrases and "Hidden lines" or "Phrases")
+	if OnPhrases then
+		Words.said:SetText("")
+		ListPhrases()
+	else
+		Refresh()
+	end
+end
+
 local function Build()
 	Frame = CreateFrame("Frame", "SpamFolderFrame", UIParent, "ButtonFrameTemplate")
 	Frame:Hide()
@@ -608,11 +724,26 @@ local function Build()
 		Frame:Hide()
 		NS.OpenOptions()
 	end)
+	Switch = CreateFrame("Button", "SpamFolderFrameSwitch", Frame, "UIPanelButtonTemplate")
+	Switch:SetSize(110, 22)
+	Switch:SetPoint("RIGHT", Options, "LEFT", -4, 0)
+	Switch:SetText("Phrases")
+	Switch:SetScript("OnClick", function() ShowView(not OnPhrases) end)
+	Switch:SetScript("OnEnter", function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_TOP")
+		GameTooltip:SetText(OnPhrases and "Back to the lines that were hidden"
+			or "Phrases of your own: a line that has one is hidden the first time it is said", nil, nil, nil, nil, true)
+		GameTooltip:Show()
+	end)
+	Switch:SetScript("OnLeave", HideTip)
 	Kept = Frame:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
 	Kept:SetPoint("LEFT", Clear, "RIGHT", 10, 0)
-	Kept:SetPoint("RIGHT", Options, "LEFT", -10, 0)
+	Kept:SetPoint("RIGHT", Switch, "LEFT", -10, 0)
 	Kept:SetJustifyH("LEFT")
 	Kept:SetWordWrap(false)
+	-- what makes up the view of the hidden lines, to hide while the phrases are shown
+	LineParts = { Search, Only, Tally, Pane, List, Bar, Empty, Clear, Kept }
+	for _, Header in ipairs(Headers) do LineParts[#LineParts + 1] = Header end
 end
 
 -- Opens the folder, or closes it when it is open.
@@ -623,6 +754,14 @@ function NS.ToggleFolder()
 		Frame:Hide()
 	else
 		Frame:Show()
-		Refresh()
+		ShowView(false)
 	end
+end
+
+-- Opens the folder on the player's phrases.
+function NS.ShowPhrases()
+	if not NS.Saved() then return end
+	if not Frame then Build() end
+	Frame:Show()
+	ShowView(true)
 end
