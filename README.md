@@ -14,8 +14,8 @@ On CurseForge: https://www.curseforge.com/wow/addons/spam-folder
   to several channels at once counts as a repeat. The time can be set from 5 minutes to 30 days, or to Forever, and
   counts from the last time the line was shown. Spam Folder remembers up to 12,000 different lines for this, also
   through a logout; when there are more, the oldest are shown once more.
-- Nothing is judged by its wording. There are no word lists and no scores, so a line is never hidden the first time,
-  unless you chose that line yourself.
+- Nothing is judged by its wording unless you ask for it. Spam Folder brings no word lists and no scores, so a line is
+  never hidden the first time, unless you chose that line yourself or wrote a phrase of your own (below).
 - Never hidden: lines shorter than 12 characters ("ty", "lol"), your own lines, lines from your party or raid, and
   lines from game masters.
 - Channels, /say, /yell and custom emotes each have their own switch.
@@ -48,6 +48,19 @@ hidden. Click the minimap button or type `/spamfolder`.
 
 You can also right-click a player's name in chat and choose **Always hide** for one of their lines.
 
+## Phrases of your own
+
+Optional, and empty until you write one: a list of phrases. A line that has one of them is hidden the first time it
+is said, by any player, and goes to the Spam tab and the folder like a repeat, marked with the phrase that hid it. So
+you can always see what a phrase is hiding.
+
+- Add one with `/spamfolder block tank for hire`, or edit the whole list in one box on the options page.
+- A phrase counts as whole words: `hr` hides "HR on plate" and "(HR)", not "three".
+- A `*` stands for any ending or beginning: `boost*` also hides "boosting".
+- Capitals and extra spaces do not matter. A phrase has 2 to 60 characters and the list holds 50.
+- Your own lines, your group's and game masters' are always shown, and the switches for channels, /say, /yell and
+  custom emotes apply here too.
+
 ## Commands
 
 | Command | What it does |
@@ -60,6 +73,9 @@ You can also right-click a player's name in chat and choose **Always hide** for 
 | `/spamfolder reset` | forgets the lines it has seen, so every line is shown once more |
 | `/spamfolder tab` | adds the Spam tab again |
 | `/spamfolder clear` | empties your own list of always hidden lines |
+| `/spamfolder block <phrase>` | hides lines that have this phrase of yours |
+| `/spamfolder unblock <phrase>` | takes the phrase off your list |
+| `/spamfolder phrases` | shows your phrases |
 | `/spamfolder minimap` | hides or shows the minimap button |
 
 All options are in Settings > AddOns > Spam Folder. Settings and the folder are shared by all characters of an account.

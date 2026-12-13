@@ -172,6 +172,9 @@ local function ShowRowTip(Row)
 	if Record.always then
 		Tip:AddLine("You chose to always hide this line of this player.", nil, nil, nil, true)
 	end
+	if Record.phrase then
+		Tip:AddLine('It has your phrase "' .. tostring(Record.phrase) .. '".', nil, nil, nil, true)
+	end
 	Tip:AddLine("Click: show this line above the list, to read it and work with it.", 0.6, 0.6, 0.6, true)
 	Tip:AddLine("Right-click: a menu for this line.", 0.6, 0.6, 0.6, true)
 	Tip:Show()
@@ -263,6 +266,7 @@ function ShowSelected()
 	local Notes = { (Record.where and Record.where ~= "") and (" in " .. Record.where .. ".") or "" }
 	Notes[#Notes + 1] = Tale(Record)
 	if Record.always then Notes[#Notes + 1] = "You always hide it." end
+	if Record.phrase then Notes[#Notes + 1] = 'It has your phrase "' .. tostring(Record.phrase) .. '".' end
 	Pane.head:SetText(NameLink(Selected, Record) .. "|cff999999" .. table.concat(Notes, "  ") .. "|r")
 	Pane.body:SetText(NS.WithIcons(Record.text))
 	for _, Button in ipairs(Pane.buttons) do Button:Show() end

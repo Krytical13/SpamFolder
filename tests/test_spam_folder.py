@@ -886,6 +886,82 @@ def own_list():
     check("listed as chosen", g.sent[1].line.endswith(AD + " |cff8c8c8c(on your list)|r"), True)
 
 
+def phrases():
+    """The player's own phrases: none until one is written, whole words, hidden the first time and listed like a repeat."""
+    lua, g = fresh(WITH_TAB)
+    hr = "LFM UBRS, HR on Dal'Rend swords, need three dps"
+    one = "Spam Folder: lines with this phrase are hidden the first time they are said: hr."
+
+    def tab_line():
+        return g.sent[len(g.sent)].line
+
+    check("no phrases at the start", (len(g.SpamFolderDB.phrases), g.slash("phrases")),
+          (0, "Spam Folder: no phrases of your own are hidden."))
+    check("so nothing is hidden by its words", g.chat("CHANNEL", hr, "Leader", 1), False)
+    check("a phrase is added", g.slash("block HR"), one)
+    check("hidden the first time it is said", g.chat("CHANNEL", hr, "Other", 2), True)
+    check("listed with the phrase", tab_line().endswith(hr + ' |cff8c8c8c(your phrase "hr")|r'), True)
+    record = g.SpamFolderDB.records["Player-1-Other\n" + hr.lower()]
+    check("in the folder with the phrase", (record.text, record.hidden, record.phrase), (hr, 1, "hr"))
+    check("whole words: not inside another word", g.chat("CHANNEL", "LFM UBRS need three more, chrome plate welcome", "Other", 3), False)
+    check("punctuation around it", g.chat("SAY", "Strat live (HR: orb) need healer", "Other", 4), True)
+    check("a short line too", g.chat("SAY", "HR?", "Other", 5), True)
+    check("in a link's text", g.chat("SAY", "|cffffffff|Hitem:1:0|h[HR Token]|h|r anyone selling this", "Other", 6), True)
+    check("not in a link's codes", g.chat("SAY", "|cffffffff|Hitem:hr:0|h[Linen Cloth]|h|r anyone selling this", "Other", 7), False)
+    check("own line", g.chat("YELL", hr, "Me", 8), False)
+    g.group["Player-1-Tank"] = True
+    check("group member", g.chat("SAY", "this run is HR by the way", "Tank", 9), False)
+    check("game master", g.chat("SAY", "HR is not against the rules", "Gm", 10, "GM"), False)
+
+    g.slash("block boost*")
+    check("a * for any ending", (g.chat("SAY", "selling boosting runs tonight", "Seller", 11),
+          g.chat("SAY", "anyone seen a booster seat", "Seller", 12), g.chat("SAY", "please reboost me now", "Seller", 13)),
+          (True, True, False))
+    g.slash("block  Tank  For Hire ")
+    check("several words, any case and spacing", g.chat("YELL", "TANK for   hire, 5g a run", "Seller", 14), True)
+    check("said again: counted", (g.chat("YELL", "TANK for   hire, 5g a run", "Seller", 15),
+          tab_line().endswith('|cff8c8c8c(your phrase "tank for hire", sent 2 times)|r')), (True, True))
+    check("the list", g.slash("phrases"),
+          "Spam Folder: lines with one of these 3 phrases are hidden the first time they are said: hr, boost*, tank for hire.")
+    check("status counts them", "Phrases of your own that hide a line: 3 (/spamfolder phrases lists them)." in g.slash("status"), True)
+    check("already on the list", g.slash("block hr"), 'Spam Folder: "hr" is already on your list of phrases.')
+    check("one letter is no phrase", (g.slash("block x"), g.slash("block *")),
+          ("Spam Folder: a phrase has 2 to 60 characters.",) * 2)
+    check("the command alone says how", "/spamfolder block <phrase>" in g.slash("block"), True)
+    check("not on the list", g.slash("unblock gdkp").startswith('Spam Folder: "gdkp" is not on your list of phrases.'), True)
+    g.slash("unblock HR")
+    check("taken off: shown again", g.chat("CHANNEL", hr, "Third", 16), False)
+    g.slash("off")
+    check("switched off: nothing is hidden", g.chat("SAY", "tank for hire, cheap", "Fourth", 17), False)
+    g.slash("on")
+    g.SpamFolderDB.say = False
+    check("not looked at in /say: nothing is hidden there", g.chat("SAY", "tank for hire, cheap", "Fifth", 18), False)
+    g.SpamFolderDB.say = True
+
+    g.rows[18].click()
+    dialog = g.StaticPopupDialogs.SPAMFOLDER_PHRASES
+    check("the options page opens a box", (g.rows[18].text, g.popups[len(g.popups)], dialog.hasEditBox, dialog.maxLetters),
+          ("Edit the phrases", "SPAMFOLDER_PHRASES", True, 0))
+    lua.execute('box = { SetText = function(self, t) self.text = t end, GetText = function(self) return self.text end,'
+                ' SetFocus = function() end } dialog = { GetEditBox = function() return box end }'
+                ' StaticPopupDialogs.SPAMFOLDER_PHRASES.OnShow(dialog)')
+    check("the box holds the list", g.box.text, "boost*, tank for hire")
+    lua.execute('box.text = "WTS, , x, wts,  For Hire " StaticPopupDialogs.SPAMFOLDER_PHRASES.OnAccept(dialog)')
+    check("saved from the box", (list(g.SpamFolderDB.phrases.values()), g.printed[len(g.printed)]),
+          (["wts", "for hire"], "Spam Folder: lines with one of these 2 phrases are hidden the first time they are said: wts, for hire."
+           "  Left out, a phrase has 2 to 60 characters: x."))
+    check("and used", (g.chat("SAY", "tank for hire, cheap", "Sixth", 19), g.chat("SAY", "selling boosting runs tonight", "Sixth", 20)),
+          (True, False))
+    lua.execute('box.text = "" StaticPopupDialogs.SPAMFOLDER_PHRASES.OnAccept(dialog)')
+    check("an empty box: no phrases", (len(g.SpamFolderDB.phrases), g.chat("SAY", "healer for hire, cheap", "Seventh", 21)), (0, False))
+    lua.execute('many = {} for i = 1, 60 do many[i] = "phrase " .. i end box.text = table.concat(many, ",")'
+                ' StaticPopupDialogs.SPAMFOLDER_PHRASES.OnAccept(dialog)')
+    check("the list holds fifty", (len(g.SpamFolderDB.phrases), "the last 10 were left out" in g.printed[len(g.printed)]), (50, True))
+
+    lua, g = fresh(WITH_TAB + ' SpamFolderDB = { welcomed = true, phrases = { "hr", "HR", "x", 5 } }')
+    check("kept between sessions, and tidied", (list(g.SpamFolderDB.phrases.values()), g.chat("CHANNEL", hr, "Leader", 1)), (["hr"], True))
+
+
 def folder():
     """What the folder keeps, for how long, and the window that lists it."""
     lua, g = fresh(WITH_TAB)
@@ -1343,12 +1419,12 @@ def introduction():
     check("nothing to do when the tab is there", (first.button1, first.button2, "reload" in first.text), ("Okay", None, False))
     lua, g = fresh(WITH_TAB + " SpamFolderDB = { welcomed = true }")
     check("not shown again", len(g.popups), 0)
-    g.rows[20].click()
-    check("the options page shows it again", (g.rows[20].text, list(g.popups.values())), ("Show it", ["SPAMFOLDER_WELCOME"]))
-    g.rows[21].click()
+    g.rows[22].click()
+    check("the options page shows it again", (g.rows[22].text, list(g.popups.values())), ("Show it", ["SPAMFOLDER_WELCOME"]))
+    g.rows[23].click()
     where = g.StaticPopupDialogs.SPAMFOLDER_FEEDBACK
     check("the address box has no length limit", where.maxLetters, 0)
-    check("ideas and bug reports", (g.rows[21].text, "https://example.test/spam-folder" in where.text, "Spam Folder 9.9.9" in where.text, where.hasEditBox),
+    check("ideas and bug reports", (g.rows[23].text, "https://example.test/spam-folder" in where.text, "Spam Folder 9.9.9" in where.text, where.hasEditBox),
           ("Show the address", True, True, True))
     lua.execute('box = { SetText = function(self, t) self.text = t end, HighlightText = function(self) self.marked = true end,'
                 ' SetFocus = function() end } StaticPopupDialogs.SPAMFOLDER_FEEDBACK.OnShow({ GetEditBox = function() return box end })')
@@ -1444,6 +1520,8 @@ def minimap_and_options():
         ("dropdown", "Keep hidden lines for"),
         ("header", "Lines you chose yourself"),
         ("button", "Lines you always hide"),
+        ("header", "Phrases of your own"),
+        ("button", "Lines with these words are hidden"),
         ("header", "Minimap button"),
         ("checkbox", "Show the minimap button"),
         ("header", "Help"),
@@ -1476,6 +1554,7 @@ one_line_per_message()
 tab_without_a_reload()
 closer_to_the_game()
 own_list()
+phrases()
 folder()
 folder_rows()
 folder_window()

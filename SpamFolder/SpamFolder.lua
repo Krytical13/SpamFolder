@@ -1,6 +1,7 @@
 -- Spam Folder: a public chat line is shown the first time; the same player's exact repeats of it are hidden for a while,
 -- listed in a chat tab named "Spam" and kept in a folder that can be read, searched and sorted (Folder.lua).  Nothing is
--- judged by its words, so a line is never hidden the first time it is said, unless the player chose that line.
+-- judged by its words, so a line is never hidden the first time it is said, unless the player chose that line or put
+-- a phrase of their own on the phrase list.  That list is empty until the player adds to it.
 local AddonName, NS = ...
 
 local Defaults = {
@@ -18,6 +19,7 @@ local MINUTE_CHOICES = { 5, 10, 15, 30, 60, 120, 240, 480, 1440, 4320, 10080, 43
 local MAX_LINES, MAX_KEYS, MAX_CHOSEN, MAX_RECORDS = 1024, 3000, 500, 2000
 local MAX_SEEN = MAX_KEYS * 4 -- how many shown lines are remembered at most
 local MAX_STALE = 2000 -- how many replaced lines of the Spam tab are remembered, for Chattynator
+local MAX_PHRASES, MAX_PHRASE, MIN_PHRASE = 50, 60, 2 -- the player's own phrases: how many, and how long each may be
 -- How long a hidden line stays in the folder, in days.
 local KEEP_CHOICES = {
 	{ 0, "Until I log out" }, { 1, "1 day" }, { 3, "3 days" }, { 7, "7 days" }, { 14, "14 days" }, { 30, "30 days" },
@@ -93,6 +95,115 @@ local function Bare(Text)
 	Text = Text:gsub("|c[nN][^:|]*:", ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("|H.-|h(.-)|h", "%1")
 	return (Text:gsub("|T.-|t", ""):gsub("|A.-|a", ""):gsub("|n", " "))
 end
+
+---------------------------------------------------------------------------------------------------------------------
+-- The player's own phrases.  A line that has one of them is hidden the first time it is said.  The list is empty until
+-- the player writes one: Spam Folder brings no phrases of its own and never adds any.
+--
+-- A phrase counts as whole words: "hr" hides "HR on plate" and "(HR)", not "three".  A * at its start or end stands for
+-- any beginning or ending: "boost*" also hides "boosting".
+
+local Phrases = {} -- { shown = "boost*", text = "boost", open = false, close = true }, in the order of DB.phrases
+local LETTER = "[%w\128-\255]"
+
+-- What the player typed as the phrase it is kept as, and its parts; nil when too little is left of it.
+local function Phrase(Typed)
+	local Shown = strtrim((tostring(Typed or ""):lower():gsub("%s+", " ")))
+	local Open, Close = Shown:sub(1, 1) == "*", #Shown > 1 and Shown:sub(-1) == "*"
+	local Text = strtrim((Shown:gsub("^%*+", ""):gsub("%*+$", "")))
+	if #Text < MIN_PHRASE or #Text > MAX_PHRASE then return nil end
+	return { shown = (Open and "*" or "") .. Text .. (Close and "*" or ""), text = Text, open = Open, close = Close }
+end
+
+local function ReadPhrases()
+	Phrases = {}
+	local Kept, Seen = {}, {}
+	for _, Typed in ipairs(DB.phrases) do
+		local Made = Phrase(Typed)
+		if Made and not Seen[Made.shown] and #Phrases < MAX_PHRASES then
+			Seen[Made.shown] = true
+			Phrases[#Phrases + 1], Kept[#Kept + 1] = Made, Made.shown
+		end
+	end
+	DB.phrases = Kept
+end
+
+-- The phrase of the player's that a line has, as the player wrote it; nil when it has none.
+local function Blocked(Message)
+	if not Phrases[1] then return nil end
+	local Text = (Bare(Message):lower():gsub("%s+", " "))
+	for _, Made in ipairs(Phrases) do
+		local From = 1
+		while true do
+			local Start, End = Text:find(Made.text, From, true)
+			if not Start then break end
+			if (Made.open or not Text:sub(Start - 1, Start - 1):find(LETTER))
+				and (Made.close or not Text:sub(End + 1, End + 1):find(LETTER)) then
+				return Made.shown
+			end
+			From = Start + 1
+		end
+	end
+end
+
+local function PhraseText()
+	return table.concat(DB.phrases, ", ")
+end
+
+local function PhraseStatus()
+	local Count = #DB.phrases
+	if Count == 0 then return "Spam Folder: no phrases of your own are hidden." end
+	return ("Spam Folder: lines with %s are hidden the first time they are said: %s."):format(
+		Count == 1 and "this phrase" or ("one of these " .. Count .. " phrases"), PhraseText())
+end
+
+-- The whole list at once, as typed with commas between the phrases.  Says what the list is now, and what was left out.
+local function SetPhrases(Typed)
+	local List, Refused = {}, {}
+	for Part in tostring(Typed or ""):gmatch("[^,\n]+") do
+		if strtrim(Part) ~= "" then
+			local Made = Phrase(Part)
+			if Made then List[#List + 1] = Made.shown else Refused[#Refused + 1] = strtrim(Part) end
+		end
+	end
+	local Over = math.max(0, #List - MAX_PHRASES)
+	DB.phrases = List
+	ReadPhrases()
+	local Told = PhraseStatus()
+	if #Refused > 0 then
+		Told = Told .. ("  Left out, a phrase has %d to %d characters: %s."):format(MIN_PHRASE, MAX_PHRASE, table.concat(Refused, ", "))
+	end
+	if Over > 0 then Told = Told .. ("  The list holds %d phrases; the last %d were left out."):format(MAX_PHRASES, Over) end
+	return Told
+end
+
+local function AddPhrase(Typed)
+	local Made = Phrase(Typed)
+	if not Made then
+		return ("Spam Folder: a phrase has %d to %d characters."):format(MIN_PHRASE, MAX_PHRASE)
+	end
+	for _, Old in ipairs(DB.phrases) do
+		if Old == Made.shown then return 'Spam Folder: "' .. Made.shown .. '" is already on your list of phrases.' end
+	end
+	if #DB.phrases >= MAX_PHRASES then return "Spam Folder: your list of phrases is full (" .. MAX_PHRASES .. ")." end
+	DB.phrases[#DB.phrases + 1] = Made.shown
+	ReadPhrases()
+	return PhraseStatus()
+end
+
+local function RemovePhrase(Typed)
+	local Made = Phrase(Typed)
+	for Index, Old in ipairs(DB.phrases) do
+		if Made and Old == Made.shown then
+			table.remove(DB.phrases, Index)
+			ReadPhrases()
+			return PhraseStatus()
+		end
+	end
+	return 'Spam Folder: "' .. strtrim(tostring(Typed or "")) .. '" is not on your list of phrases.  ' .. PhraseStatus()
+end
+
+---------------------------------------------------------------------------------------------------------------------
 
 -- Key, Sender and Message are kept for the lines a player may put on, or take off, their list.
 local function Remember(LineID, Hide, Key, Sender, Message)
@@ -388,15 +499,14 @@ local function Describe(Event, Message, Sender, ChannelName, ChannelIndex, GUID,
 	return Line, Info.r, Info.g, Info.b
 end
 
--- The grey words after a listed line: how often the player has sent it since login, and whether it is on the list.
-local function Note(Chosen, Count)
-	local Words
-	if Chosen and Count > 1 then
-		Words = "on your list, sent " .. Count .. " times"
-	elseif Chosen then
-		Words = "on your list"
-	else
+-- The grey words after a listed line: why it was hidden when that was the player's doing (the line is on their list,
+-- or has a phrase of theirs), and how often its player has sent it since login.
+local function Note(Chosen, Count, Found)
+	local Words = Chosen and "on your list" or Found and ('your phrase "' .. Found .. '"') or nil
+	if not Words then
 		Words = "sent " .. Count .. " times"
+	elseif Count > 1 then
+		Words = Words .. ", sent " .. Count .. " times"
 	end
 	return " |c" .. NOTE_COLOUR .. "(" .. Words .. ")|r"
 end
@@ -511,7 +621,7 @@ local function Prune(AtLogin)
 end
 
 -- Notes a hidden line in the folder, with the player's class while the game knows it, for the colour of the name.
-local function File(Key, Sender, Message, Place, GUID)
+local function File(Key, Sender, Message, Place, GUID, Found)
 	local Now = time()
 	local Record = DB.records[Key]
 	if not Record then
@@ -520,6 +630,7 @@ local function File(Key, Sender, Message, Place, GUID)
 		RecordCount = RecordCount + 1
 	end
 	Record.name, Record.text, Record.where, Record.last = type(Sender) == "string" and Sender or "?", Message, Place, Now
+	Record.phrase = Found -- the phrase of the player's that hid it this time, if one did
 	Record.hidden = (tonumber(Record.hidden) or 0) + 1
 	Record.class = ClassOf(GUID) or Record.class
 	if RecordCount > MAX_RECORDS + MAX_CHOSEN + 100 then Prune() end
@@ -537,19 +648,20 @@ local function Filter(_, Event, Message, Sender, _, ChannelName, _, Flag, _, Cha
 	local Key = tostring(GUID or Sender) .. "\n" .. Text
 	local Record = DB.records[Key]
 	local Chosen = Record and Record.always and true or false
-	if not Chosen and #Text < MIN_LENGTH then return Remember(LineID, false, Key, Sender, Message) end
+	local Found = not Chosen and Blocked(Message) or nil
+	if not Chosen and not Found and #Text < MIN_LENGTH then return Remember(LineID, false, Key, Sender, Message) end
 	local Now, Span = GetTime(), Window()
 	local Last = ShownAt[Key]
 	local Count = (Sent[Key] or 0) + 1
 	Sent[Key] = Count
-	if Chosen or (Last and Now - Last < Span) then
+	if Chosen or Found or (Last and Now - Last < Span) then
 		Hidden = Hidden + 1
 		if Feed then UpdateFeed() end
 		local Place = PLACES[Event:sub(10)]
 		if not Place then Place = (type(BaseName) == "string" and BaseName ~= "" and BaseName) or tostring(ChannelName or "") end
-		File(Key, Sender, Message, Place, GUID)
+		File(Key, Sender, Message, Place, GUID, Found)
 		local Line, R, G, B = Describe(Event, Message, Sender, ChannelName, ChannelIndex, GUID, LineID)
-		Line = Line .. Note(Chosen, Count)
+		Line = Line .. Note(Chosen, Count, Found)
 		-- After the chat window has finished with the line that is being hidden.
 		if C_Timer and C_Timer.After then
 			C_Timer.After(0, function() ToSpamTab(Line, R, G, B, Key) end)
@@ -978,10 +1090,13 @@ local function Status()
 	if Chosen > 0 then
 		Extra = Extra .. ("  Lines you chose to always hide: %d (/spamfolder clear empties that list)."):format(Chosen)
 	end
+	if #DB.phrases > 0 then
+		Extra = Extra .. ("  Phrases of your own that hide a line: %d (/spamfolder phrases lists them)."):format(#DB.phrases)
+	end
 	local Time = Minutes()
 	return ("Spam Folder: %s.  A repeated line stays hidden %s.  Hidden since login: %d of %d lines.%s  %s  "
 		.. "The folder holds %s and keeps them %s.  /spamfolder opens it; /spamfolder on, off, <minutes>, forever, reset,"
-		.. " tab, clear, minimap; or Settings > AddOns > Spam Folder."):format(
+		.. " tab, clear, minimap, block <phrase>, unblock <phrase>, phrases; or Settings > AddOns > Spam Folder."):format(
 		DB.enabled and "on" or "off", Time == 0 and "forever" or ("for " .. InWords(Time)), Hidden, Judged, Extra, Where,
 		HowMany(RecordCount),
 		(tonumber(DB.keep) or Defaults.keep) == 0 and "until you log out" or ("for " .. KeepLabel()))
@@ -1034,6 +1149,36 @@ local function CopyBox(Name, Text, Value)
 				Box:HighlightText()
 				Box:SetFocus()
 			end
+		end,
+		EditBoxOnEscapePressed = _G.StaticPopup_StandardEditBoxOnEscapePressed,
+	})
+end
+
+-- The player's phrases in one box, to read and to change.
+local function EditPhrases()
+	local function BoxOf(Dialog)
+		return (Dialog.GetEditBox and Dialog:GetEditBox()) or Dialog.EditBox or Dialog.editBox
+	end
+	Popup("SPAMFOLDER_PHRASES", "Phrases of your own, with a comma between them.  A line that has one of them is hidden"
+		.. " the first time it is said, and listed like a repeat.\n\nA phrase counts as whole words: hr does not hide"
+		.. " \"three\".  A * stands for any ending or beginning: boost* also hides boosting.\n\nAn empty box hides nothing"
+		.. " by its words.", {
+		hasEditBox = true, editBoxWidth = 320, maxLetters = 0, button1 = _G.SAVE or "Save", button2 = _G.CANCEL or "Cancel",
+		OnShow = function(self)
+			local Box = BoxOf(self)
+			if Box then
+				Box:SetText(PhraseText())
+				Box:SetFocus()
+			end
+		end,
+		OnAccept = function(self)
+			local Box = BoxOf(self)
+			if Box then print(SetPhrases(Box:GetText())) end
+		end,
+		EditBoxOnEnterPressed = function(Box)
+			print(SetPhrases(Box:GetText()))
+			local Dialog = Box:GetParent()
+			if Dialog and Dialog.Hide then Dialog:Hide() end
 		end,
 		EditBoxOnEscapePressed = _G.StaticPopup_StandardEditBoxOnEscapePressed,
 	})
@@ -1199,6 +1344,14 @@ local function RegisterOptions()
 		.. " stays hidden however much time passes.  The same menu on the line in the " .. TAB_NAME .. " tab takes it off"
 		.. " the list again.  This button empties the whole list.  Same as /spamfolder clear.")
 
+	Header("Phrases of your own")
+	ButtonRow("Lines with these words are hidden", "Edit the phrases", EditPhrases,
+		"Off until you write a phrase: Spam Folder brings none of its own.  A line that has one of your phrases is hidden"
+		.. " the first time it is said, and listed in the " .. TAB_NAME .. " tab and the folder like a repeat, so you can"
+		.. " see what a phrase hides.  A phrase counts as whole words; a * stands for any ending or beginning, as in"
+		.. " boost*.  Your own lines and those of your group are always shown.  Same as /spamfolder block <phrase>,"
+		.. " /spamfolder unblock <phrase> and /spamfolder phrases.")
+
 	Header("Minimap button")
 	Checkbox("button", "Show the minimap button",
 		"Click the button to open the folder, right-click it for these options, drag it to move it.  Spam Folder is also"
@@ -1297,6 +1450,8 @@ Frame:SetScript("OnEvent", function(_, Event, Name)
 	end
 	if type(DB.madeTabs) ~= "table" then DB.madeTabs = {} end
 	if type(DB.records) ~= "table" then DB.records = {} end
+	if type(DB.phrases) ~= "table" then DB.phrases = {} end
+	ReadPhrases()
 	Prune()
 	RestoreSeen()
 	local Add = (ChatFrameUtil and ChatFrameUtil.AddMessageEventFilter) or _G.ChatFrame_AddMessageEventFilter
@@ -1336,6 +1491,19 @@ SlashCmdList.SPAMFOLDER = function(Message)
 	elseif Message == "minimap" then
 		Set("button", not DB.button)
 		print("Spam Folder: the minimap button is " .. (DB.button and "shown." or "hidden."))
+		return
+	elseif Message == "phrases" then
+		print(PhraseStatus())
+		return
+	elseif Message == "block" or Message == "unblock" then
+		print("Spam Folder: /spamfolder " .. Message .. " <phrase>, for example /spamfolder " .. Message .. " tank for hire.  "
+			.. PhraseStatus())
+		return
+	elseif Message:sub(1, 6) == "block " then
+		print(AddPhrase(Message:sub(7)))
+		return
+	elseif Message:sub(1, 8) == "unblock " then
+		print(RemovePhrase(Message:sub(9)))
 		return
 	elseif Message == "forever" then
 		Set("minutes", 0)
