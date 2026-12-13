@@ -1,13 +1,22 @@
 # Changelog
 
+## 1.7.1
+
+Not released yet.
+
+- Your own phrases are now edited in the folder window instead of on a page of the options: the new Phrases button at
+  the bottom of the folder shows a box with an Add button and your phrases below it, each with a Remove button. The
+  same button goes back to the hidden lines.
+- The button on the options page now opens the folder on that list. The Phrases page under Settings > AddOns > Spam
+  Folder is gone.
+
 ## 1.7.0
 
 - New and optional: phrases of your own. A line that has one of your phrases is hidden the first time it is said, and
   listed in the Spam tab and the folder like a repeat, with the phrase that hid it. The list is empty until you write
   one, so nothing changes if you leave it alone.
-- The list is in the folder window: the new Phrases button at the bottom of the folder shows a box with an Add button
-  and your phrases below it, each with a Remove button. The same button goes back to the hidden lines, and the options
-  page has a button that opens the list.
+- The list is a new page in the game's options, Settings > AddOns > Spam Folder > Phrases: a box with an Add button,
+  and your phrases below it, each with a Remove button. The Spam Folder options page has a button that opens it.
 - The same from chat: `/spamfolder block <phrase>`, `/spamfolder unblock <phrase>` and `/spamfolder phrases`.
 - A phrase counts as whole words (`hr` does not hide "three"), and a `*` stands for any ending or beginning (`boost*`
   also hides "boosting"). Your own lines, your group's and game masters' are still always shown.
