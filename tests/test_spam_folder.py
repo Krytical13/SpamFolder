@@ -32,10 +32,12 @@ function ReloadUI() reloaded = true end
 C_AddOns = { GetAddOnMetadata = function(_, field) return field == "Version" and "9.9.9" or "https://example.test/spam-folder" end }
 function ButtonFrameTemplate_HidePortrait() end
 function CreateDataProvider(list) return list end
-function CreateScrollBoxListLinearView()
-  return { SetElementExtent = function() end, SetElementInitializer = function(_, kind, fn) row_kind, fill = kind, fn end }
+function CreateScrollBoxListLinearView() -- fill is the newest list's way to fill a row; each list keeps its own as view.fill
+  local view = { SetElementExtent = function() end }
+  function view:SetElementInitializer(kind, fn) row_kind, fill = kind, fn self.kind, self.fill = kind, fn end
+  return view
 end
-ScrollUtil = { InitScrollBoxListWithScrollBar = function() end }
+ScrollUtil = { InitScrollBoxListWithScrollBar = function(list, bar, view) list.view = view end }
 function UnitGUID() return "Player-1-Me" end
 function InCombatLockdown() return combat end
 function GetCursorPosition() return cursor[1], cursor[2] end
@@ -171,6 +173,12 @@ function Settings.CreateDropdown(category, setting, options, tooltip)
   rows[#rows + 1] = { kind = "dropdown", name = setting.name, setting = setting, tooltip = tooltip, options = options }
 end
 function Settings.RegisterAddOnCategory(category) registered = category.name end
+subpages = {} -- the pages of its own the addon put under its page
+function Settings.RegisterCanvasLayoutSubcategory(parent, frame, name)
+  local page = { name = name, parent = parent, frame = frame, GetID = function() return 78 end }
+  subpages[#subpages + 1] = page
+  return page
+end
 function Settings.OpenToCategory(id) opened = id end
 function CreateSettingsListSectionHeaderInitializer(text) return { kind = "header", name = text } end
 function CreateSettingsButtonInitializer(name, text, click, tooltip, tags)
@@ -938,25 +946,58 @@ def phrases():
     check("not looked at in /say: nothing is hidden there", g.chat("SAY", "tank for hire, cheap", "Fifth", 18), False)
     g.SpamFolderDB.say = True
 
+    # the list as a page of the game's options
+    check("the page is not made before it is shown", (g.subpages[1].name, g.subpages[1].parent.name, g.SpamFolderPhrasesList),
+          ("Phrases", "Spam Folder", None))
     g.rows[18].click()
-    dialog = g.StaticPopupDialogs.SPAMFOLDER_PHRASES
-    check("the options page opens a box", (g.rows[18].text, g.popups[len(g.popups)], dialog.hasEditBox, dialog.maxLetters),
-          ("Edit the phrases", "SPAMFOLDER_PHRASES", True, 0))
-    lua.execute('box = { SetText = function(self, t) self.text = t end, GetText = function(self) return self.text end,'
-                ' SetFocus = function() end } dialog = { GetEditBox = function() return box end }'
-                ' StaticPopupDialogs.SPAMFOLDER_PHRASES.OnShow(dialog)')
-    check("the box holds the list", g.box.text, "boost*, tank for hire")
-    lua.execute('box.text = "WTS, , x, wts,  For Hire " StaticPopupDialogs.SPAMFOLDER_PHRASES.OnAccept(dialog)')
-    check("saved from the box", (list(g.SpamFolderDB.phrases.values()), g.printed[len(g.printed)]),
-          (["wts", "for hire"], "Spam Folder: lines with one of these 2 phrases are hidden the first time they are said: wts, for hire."
-           "  Left out, a phrase has 2 to 60 characters: x."))
-    check("and used", (g.chat("SAY", "tank for hire, cheap", "Sixth", 19), g.chat("SAY", "selling boosting runs tonight", "Sixth", 20)),
-          (True, False))
-    lua.execute('box.text = "" StaticPopupDialogs.SPAMFOLDER_PHRASES.OnAccept(dialog)')
-    check("an empty box: no phrases", (len(g.SpamFolderDB.phrases), g.chat("SAY", "healer for hire, cheap", "Seventh", 21)), (0, False))
-    lua.execute('many = {} for i = 1, 60 do many[i] = "phrase " .. i end box.text = table.concat(many, ",")'
-                ' StaticPopupDialogs.SPAMFOLDER_PHRASES.OnAccept(dialog)')
-    check("the list holds fifty", (len(g.SpamFolderDB.phrases), "the last 10 were left out" in g.printed[len(g.printed)]), (50, True))
+    check("the button on the options page opens it", (g.rows[18].text, g.opened), ("Open the list", 78))
+    page = g.SpamFolderPhrases
+    page.Show(page)
+    page.scripts.OnShow(page)
+    box, add, listed = g.SpamFolderPhrasesBox, g.SpamFolderPhrasesAdd, g.SpamFolderPhrasesList
+
+    def state():
+        return [row.phrase for row in listed.rows.values()], page.count.text, page.note.text
+
+    check("it lists the phrases, the newest on top", state(), (["tank for hire", "boost*"], "Your phrases (2 of 50)", ""))
+    box.text = "  WTS "
+    add.scripts.OnClick(add)
+    check("the Add button adds what is in the box", (state(), box.text, list(g.SpamFolderDB.phrases.values())),
+          ((["wts", "tank for hire", "boost*"], "Your phrases (3 of 50)", '"wts" is on the list.'), "",
+           ["boost*", "tank for hire", "wts"]))
+    box.text = "For Hire"
+    box.scripts.OnEnterPressed(box)
+    check("Enter in the box does too", (state()[0][0], state()[2], g.chat("SAY", "healer for hire, cheap", "Sixth", 19)),
+          ("for hire", '"for hire" is on the list.', True))
+    box.text = "x"
+    add.scripts.OnClick(add)
+    check("too short: said on the page, the box is kept", (state()[1:], box.text),
+          (("Your phrases (4 of 50)", "A phrase has 2 to 60 characters."), "x"))
+    box.text = "wts"
+    add.scripts.OnClick(add)
+    check("already there: said on the page", state()[2], '"wts" is already on your list of phrases.')
+    row = lua.eval('CreateFrame("Frame")')
+    listed.view.fill(row, listed.rows[1])
+    check("a row has the phrase and a button", (listed.view.kind, row.text.text, row.remove.text), ("Frame", "for hire", "Remove"))
+    count = len(g.printed)
+    row.remove.scripts.OnClick(row.remove)
+    check("the button takes the phrase off", (state(), g.chat("SAY", "healer for hire, cheap", "Seventh", 20), len(g.printed) - count),
+          ((["wts", "tank for hire", "boost*"], "Your phrases (3 of 50)", '"for hire" was taken off.'), False, 0))
+    g.slash("block gdkp")
+    check("a phrase added by command shows on the open page", state()[0][0], "gdkp")
+    page.Hide(page)
+    for phrase in ("gdkp", "wts", "boost*", "tank for hire"):
+        g.slash("unblock " + phrase)
+    page.Show(page)
+    page.scripts.OnShow(page)
+    check("an empty list says so", state(), ([], "No phrases yet, so no line is hidden for its words.", ""))
+    for index in range(1, 61):
+        said = g.slash("block phrase %d" % index)
+    check("the list holds fifty", (len(g.SpamFolderDB.phrases), said, state()[1]),
+          (50, "Spam Folder: your list of phrases is full (50).", "Your phrases (50 of 50)"))
+    box.text = "one more"
+    add.scripts.OnClick(add)
+    check("a full list: said on the page", state()[2], "Your list of phrases is full (50).")
 
     lua, g = fresh(WITH_TAB + ' SpamFolderDB = { welcomed = true, phrases = { "hr", "HR", "x", 5 } }')
     check("kept between sessions, and tidied", (list(g.SpamFolderDB.phrases.values()), g.chat("CHANNEL", hr, "Leader", 1)), (["hr"], True))

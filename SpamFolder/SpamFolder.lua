@@ -105,6 +105,7 @@ end
 
 local Phrases = {} -- { shown = "boost*", text = "boost", open = false, close = true }, in the order of DB.phrases
 local LETTER = "[%w\128-\255]"
+local PhrasesChanged -- set by the page of the options that shows the list
 
 -- What the player typed as the phrase it is kept as, and its parts; nil when too little is left of it.
 local function Phrase(Typed)
@@ -126,6 +127,7 @@ local function ReadPhrases()
 		end
 	end
 	DB.phrases = Kept
+	if PhrasesChanged then PhrasesChanged() end
 end
 
 -- The phrase of the player's that a line has, as the player wrote it; nil when it has none.
@@ -157,26 +159,7 @@ local function PhraseStatus()
 		Count == 1 and "this phrase" or ("one of these " .. Count .. " phrases"), PhraseText())
 end
 
--- The whole list at once, as typed with commas between the phrases.  Says what the list is now, and what was left out.
-local function SetPhrases(Typed)
-	local List, Refused = {}, {}
-	for Part in tostring(Typed or ""):gmatch("[^,\n]+") do
-		if strtrim(Part) ~= "" then
-			local Made = Phrase(Part)
-			if Made then List[#List + 1] = Made.shown else Refused[#Refused + 1] = strtrim(Part) end
-		end
-	end
-	local Over = math.max(0, #List - MAX_PHRASES)
-	DB.phrases = List
-	ReadPhrases()
-	local Told = PhraseStatus()
-	if #Refused > 0 then
-		Told = Told .. ("  Left out, a phrase has %d to %d characters: %s."):format(MIN_PHRASE, MAX_PHRASE, table.concat(Refused, ", "))
-	end
-	if Over > 0 then Told = Told .. ("  The list holds %d phrases; the last %d were left out."):format(MAX_PHRASES, Over) end
-	return Told
-end
-
+-- Returns what to tell the player, and the phrase as it is kept when it was added.
 local function AddPhrase(Typed)
 	local Made = Phrase(Typed)
 	if not Made then
@@ -188,7 +171,7 @@ local function AddPhrase(Typed)
 	if #DB.phrases >= MAX_PHRASES then return "Spam Folder: your list of phrases is full (" .. MAX_PHRASES .. ")." end
 	DB.phrases[#DB.phrases + 1] = Made.shown
 	ReadPhrases()
-	return PhraseStatus()
+	return PhraseStatus(), Made.shown
 end
 
 local function RemovePhrase(Typed)
@@ -1154,34 +1137,121 @@ local function CopyBox(Name, Text, Value)
 	})
 end
 
--- The player's phrases in one box, to read and to change.
-local function EditPhrases()
-	local function BoxOf(Dialog)
-		return (Dialog.GetEditBox and Dialog:GetEditBox()) or Dialog.EditBox or Dialog.editBox
+-- The player's phrases as a page of the game's options, under Spam Folder: a box to add a phrase, and the list with a
+-- button on each phrase that takes it off.  Its parts are made when the page is first shown.
+local PhraseCategory
+local function PhrasePage()
+	local Page = CreateFrame("Frame", "SpamFolderPhrases")
+	Page:Hide()
+	local Box, Said, Count, List
+
+	local function Refresh()
+		if not List then return end
+		local Rows = {}
+		for Index = #DB.phrases, 1, -1 do Rows[#Rows + 1] = { phrase = DB.phrases[Index] } end -- the newest on top
+		List:SetDataProvider(CreateDataProvider(Rows), ScrollBoxConstants and ScrollBoxConstants.RetainScrollPosition)
+		Count:SetText(#Rows == 0 and "No phrases yet, so no line is hidden for its words."
+			or ("Your phrases (%d of %d)"):format(#Rows, MAX_PHRASES))
 	end
-	Popup("SPAMFOLDER_PHRASES", "Phrases of your own, with a comma between them.  A line that has one of them is hidden"
-		.. " the first time it is said, and listed like a repeat.\n\nA phrase counts as whole words: hr does not hide"
-		.. " \"three\".  A * stands for any ending or beginning: boost* also hides boosting.\n\nAn empty box hides nothing"
-		.. " by its words.", {
-		hasEditBox = true, editBoxWidth = 320, maxLetters = 0, button1 = _G.SAVE or "Save", button2 = _G.CANCEL or "Cancel",
-		OnShow = function(self)
-			local Box = BoxOf(self)
-			if Box then
-				Box:SetText(PhraseText())
-				Box:SetFocus()
-			end
-		end,
-		OnAccept = function(self)
-			local Box = BoxOf(self)
-			if Box then print(SetPhrases(Box:GetText())) end
-		end,
-		EditBoxOnEnterPressed = function(Box)
-			print(SetPhrases(Box:GetText()))
-			local Dialog = Box:GetParent()
-			if Dialog and Dialog.Hide then Dialog:Hide() end
-		end,
-		EditBoxOnEscapePressed = _G.StaticPopup_StandardEditBoxOnEscapePressed,
-	})
+	PhrasesChanged = function()
+		if Page:IsShown() then Refresh() end
+	end
+
+	local function Add()
+		local Told, Added = AddPhrase(Box:GetText())
+		if Added then
+			Box:SetText("")
+			Told = '"' .. Added .. '" is on the list.'
+		end
+		Said:SetText((Told:gsub("^Spam Folder: ", ""):gsub("^%l", string.upper)))
+	end
+
+	local function Fill(Row, Data)
+		if not Row.text then
+			Row.text = Row:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+			Row.text:SetPoint("LEFT", 6, 0)
+			Row.text:SetPoint("RIGHT", -96, 0)
+			Row.text:SetJustifyH("LEFT")
+			Row.text:SetWordWrap(false)
+			Row.remove = CreateFrame("Button", nil, Row, "UIPanelButtonTemplate")
+			Row.remove:SetSize(84, 20)
+			Row.remove:SetPoint("RIGHT", -4, 0)
+			Row.remove:SetText(_G.REMOVE or "Remove")
+			Row.remove:SetScript("OnClick", function()
+				local Gone = Row.phrase
+				RemovePhrase(Gone)
+				Said:SetText('"' .. Gone .. '" was taken off.')
+			end)
+		end
+		Row.phrase = Data.phrase
+		Row.text:SetText(Data.phrase)
+	end
+
+	local function Build()
+		local Title = Page:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
+		Title:SetPoint("TOPLEFT", 7, -22)
+		Title:SetText("Phrases of your own")
+		local Intro = Page:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+		Intro:SetPoint("TOPLEFT", Title, "BOTTOMLEFT", 0, -10)
+		Intro:SetPoint("RIGHT", Page, "RIGHT", -30, 0)
+		Intro:SetJustifyH("LEFT")
+		Intro:SetText("A chat line that has one of these phrases is hidden the first time it is said, and listed in the "
+			.. TAB_NAME .. " tab and the folder like a repeat.  Spam Folder brings no phrases of its own.\n\nA phrase counts as"
+			.. " whole words: hr does not hide \"three\".  A * stands for any ending or beginning: boost* also hides boosting."
+			.. "  Your own lines and those of your group are always shown.")
+
+		Box = CreateFrame("EditBox", "SpamFolderPhrasesBox", Page, "InputBoxTemplate")
+		Box:SetSize(260, 22)
+		Box:SetPoint("TOPLEFT", Intro, "BOTTOMLEFT", 6, -14)
+		Box:SetAutoFocus(false)
+		Box:SetMaxLetters(MAX_PHRASE + 2) -- and a * on either side
+		Box:SetScript("OnEnterPressed", Add)
+		Box:SetScript("OnEscapePressed", function(Self) Self:ClearFocus() end)
+		local AddButton = CreateFrame("Button", "SpamFolderPhrasesAdd", Page, "UIPanelButtonTemplate")
+		AddButton:SetSize(100, 22)
+		AddButton:SetPoint("LEFT", Box, "RIGHT", 8, 0)
+		AddButton:SetText(_G.ADD or "Add")
+		AddButton:SetScript("OnClick", Add)
+		Said = Page:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall") -- what the last click did
+		Said:SetPoint("TOPLEFT", Box, "BOTTOMLEFT", -6, -8)
+		Said:SetPoint("RIGHT", Page, "RIGHT", -30, 0)
+		Said:SetJustifyH("LEFT")
+		Said:SetHeight(12)
+		Count = Page:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+		Count:SetPoint("TOPLEFT", Said, "BOTTOMLEFT", 0, -10)
+		Page.note, Page.count = Said, Count
+
+		-- (named like the parts of the folder window, so that an addon that restyles the game's windows can reach them)
+		List = CreateFrame("Frame", "SpamFolderPhrasesList", Page, "WowScrollBoxList")
+		List:SetPoint("TOPLEFT", Count, "BOTTOMLEFT", 0, -6)
+		List:SetPoint("BOTTOMLEFT", Page, "BOTTOMLEFT", 7, 10)
+		List:SetWidth(400)
+		local Bar = CreateFrame("EventFrame", "SpamFolderPhrasesScrollBar", Page, "MinimalScrollBar")
+		Bar:SetPoint("TOPLEFT", List, "TOPRIGHT", 6, 0)
+		Bar:SetPoint("BOTTOMLEFT", List, "BOTTOMRIGHT", 6, 0)
+		local View = CreateScrollBoxListLinearView()
+		View:SetElementExtent(24)
+		View:SetElementInitializer("Frame", Fill)
+		ScrollUtil.InitScrollBoxListWithScrollBar(List, Bar, View)
+	end
+
+	Page:SetScript("OnShow", function()
+		if not List then Build() end
+		Said:SetText("")
+		Refresh()
+	end)
+	return Page
+end
+
+-- Opens that page.  Without it (a game that has no such pages) the list is told in chat.
+local function OpenPhrases()
+	local S = _G.Settings
+	if PhraseCategory and PhraseCategory.GetID and type(S) == "table" and S.OpenToCategory then
+		if Category and Category.SetExpanded then Category:SetExpanded(true) end
+		S.OpenToCategory(PhraseCategory:GetID())
+	else
+		print(PhraseStatus() .. "  /spamfolder block <phrase> adds one, /spamfolder unblock <phrase> takes one off.")
+	end
 end
 
 local function Feedback()
@@ -1345,12 +1415,11 @@ local function RegisterOptions()
 		.. " the list again.  This button empties the whole list.  Same as /spamfolder clear.")
 
 	Header("Phrases of your own")
-	ButtonRow("Lines with these words are hidden", "Edit the phrases", EditPhrases,
-		"Off until you write a phrase: Spam Folder brings none of its own.  A line that has one of your phrases is hidden"
+	ButtonRow("Lines with these words are hidden", "Open the list", OpenPhrases,
+		"Off until you add a phrase: Spam Folder brings none of its own.  A line that has one of your phrases is hidden"
 		.. " the first time it is said, and listed in the " .. TAB_NAME .. " tab and the folder like a repeat, so you can"
-		.. " see what a phrase hides.  A phrase counts as whole words; a * stands for any ending or beginning, as in"
-		.. " boost*.  Your own lines and those of your group are always shown.  Same as /spamfolder block <phrase>,"
-		.. " /spamfolder unblock <phrase> and /spamfolder phrases.")
+		.. " see what a phrase hides.  The list is the page named Phrases under Spam Folder, where you add and remove"
+		.. " them.  /spamfolder block <phrase> and /spamfolder unblock <phrase> do the same.")
 
 	Header("Minimap button")
 	Checkbox("button", "Show the minimap button",
@@ -1362,6 +1431,10 @@ local function RegisterOptions()
 	ButtonRow("Ideas and bug reports", "Show the address", Feedback,
 		"Shows the address of Spam Folder's page, ready to copy, where ideas and bug reports are welcome.")
 	S.RegisterAddOnCategory(Category)
+	if S.RegisterCanvasLayoutSubcategory and _G.CreateScrollBoxListLinearView and _G.ScrollUtil then
+		local Fine, Made = pcall(S.RegisterCanvasLayoutSubcategory, Category, PhrasePage(), "Phrases")
+		if Fine then PhraseCategory = Made end
+	end
 end
 
 -- The tab starts every session empty: one line says what it is for.

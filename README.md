@@ -54,7 +54,9 @@ Optional, and empty until you write one: a list of phrases. A line that has one 
 is said, by any player, and goes to the Spam tab and the folder like a repeat, marked with the phrase that hid it. So
 you can always see what a phrase is hiding.
 
-- Add one with `/spamfolder block tank for hire`, or edit the whole list in one box on the options page.
+- The list is a page of its own in the game's options: Settings > AddOns > Spam Folder > Phrases. Type a phrase in the
+  box and click Add; every phrase on the list has a Remove button.
+- `/spamfolder block tank for hire` and `/spamfolder unblock tank for hire` do the same from chat.
 - A phrase counts as whole words: `hr` hides "HR on plate" and "(HR)", not "three".
 - A `*` stands for any ending or beginning: `boost*` also hides "boosting".
 - Capitals and extra spaces do not matter. A phrase has 2 to 60 characters and the list holds 50.

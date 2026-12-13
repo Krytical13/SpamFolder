@@ -5,8 +5,9 @@
 - New and optional: phrases of your own. A line that has one of your phrases is hidden the first time it is said, and
   listed in the Spam tab and the folder like a repeat, with the phrase that hid it. The list is empty until you write
   one, so nothing changes if you leave it alone.
-- Add a phrase with `/spamfolder block <phrase>`, take it off with `/spamfolder unblock <phrase>`, see the list with
-  `/spamfolder phrases`, or edit the whole list in one box on the options page.
+- The list is a new page in the game's options, Settings > AddOns > Spam Folder > Phrases: a box with an Add button,
+  and your phrases below it, each with a Remove button. The Spam Folder options page has a button that opens it.
+- The same from chat: `/spamfolder block <phrase>`, `/spamfolder unblock <phrase>` and `/spamfolder phrases`.
 - A phrase counts as whole words (`hr` does not hide "three"), and a `*` stands for any ending or beginning (`boost*`
   also hides "boosting"). Your own lines, your group's and game masters' are still always shown.
 
