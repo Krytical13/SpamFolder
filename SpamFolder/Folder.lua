@@ -15,7 +15,9 @@ local COLUMNS = {
 	{ key = "where", title = "Where", width = 116 },
 	{ key = "text", title = "Line" },
 	{ key = "hidden", title = "Hidden", width = 56, descending = true },
-	{ key = "always", title = "Always hide", width = 84, descending = true },
+	{ key = "always", title = "Always hide", width = 84, descending = true,
+		tip = "Ticked only by you, never by Spam Folder: a ticked line is hidden every time, even the first, and stays in"
+			.. " this list until you untick it.  Repeats are hidden without it." },
 }
 do
 	-- left: how far a column starts from the list's left edge; right: how far from its right edge;
@@ -127,8 +129,7 @@ local function Refresh()
 		Empty:SetText("No line in the folder matches.")
 	end
 	Empty:SetShown(#Rows == 0)
-	Kept:SetText("Lines are kept " .. (NS.Saved().keep == 0 and "until you log out" or ("for " .. NS.KeepLabel()))
-		.. ".  Lines you always hide are kept until you untick them.")
+	Kept:SetText(NS.KeptText())
 	for _, Header in ipairs(Headers) do
 		local Mine = Header.key == SortKey
 		Header.arrow:SetShown(Mine)
@@ -703,6 +704,7 @@ local function Build()
 			GameTooltip:SetOwner(self, "ANCHOR_TOP")
 			GameTooltip:SetText("Sort by " .. Column.title:lower())
 			GameTooltip:AddLine("Click again to turn the order around.", 1, 1, 1)
+			if Column.tip then GameTooltip:AddLine(Column.tip, nil, nil, nil, true) end
 			GameTooltip:Show()
 		end)
 		Header:SetScript("OnLeave", HideTip)
@@ -741,7 +743,8 @@ local function Build()
 	Kept:SetPoint("LEFT", Clear, "RIGHT", 10, 0)
 	Kept:SetPoint("RIGHT", Switch, "LEFT", -10, 0)
 	Kept:SetJustifyH("LEFT")
-	Kept:SetWordWrap(false)
+	Kept:SetWordWrap(true) -- (two lines when the window is narrow)
+	if Kept.SetMaxLines then Kept:SetMaxLines(2) end
 	-- what makes up the view of the hidden lines, to hide while the phrases are shown
 	LineParts = { Search, Only, Tally, Pane, List, Bar, Empty, Clear, Kept }
 	for _, Header in ipairs(Headers) do LineParts[#LineParts + 1] = Header end

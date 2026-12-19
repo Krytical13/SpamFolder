@@ -1036,6 +1036,13 @@ def folder():
     g.chat("CHANNEL", "LFM Deadmines need a tank", "Lead", 6)
     g.chat("CHANNEL", "LFM Deadmines need a tank", "Lead", 7)
     check("status tells of the folder", "The folder holds 3 lines and keeps them for 7 days." in g.slash("status"), True)
+    # the window's foot names both times, so "forever" on one is not read as forever on the other
+    check("the foot of the window: how long the list keeps a line, and how long repeats stay hidden", g.NS.KeptText(),
+          "This list keeps lines for 7 days; their repeats stay hidden for 30 minutes.  Lines you always hide stay until you untick them.")
+    g.SpamFolderDB.minutes = 0
+    check("... repeats hidden forever, the list still for 7 days", g.NS.KeptText(),
+          "This list keeps lines for 7 days; their repeats stay hidden forever.  Lines you always hide stay until you untick them.")
+    g.SpamFolderDB.minutes = 30
 
     def names():
         return [row.record.name for row in g.SpamFolderFrameList.rows.values()]
@@ -1053,6 +1060,8 @@ def folder():
     check("it closes with Escape", list(g.UISpecialFrames.values()), ["SpamFolderFrame"])
     click("SpamFolderFrameSort_hidden")
     check("sorted by how often", names(), ["Seller", "Lead", "Mage-Realm"])
+    g.SpamFolderFrameSort_always.scripts.OnEnter(g.SpamFolderFrameSort_always)
+    check("the Always hide column says it is ticked only by you", "Ticked only by you" in (list(g.GameTooltip.lines.values()) + [""])[2], True)
     click("SpamFolderFrameSort_hidden")
     check("the other way around", names(), ["Lead", "Mage-Realm", "Seller"])
     click("SpamFolderFrameSort_name")
@@ -1137,6 +1146,11 @@ def folder():
     check("until logout: kept while playing", (len(list(g.SpamFolderDB.records.keys())), "keeps them until you log out" in g.slash("status")), (2, True))
     lua, g = fresh(WITH_TAB + " " + old.replace("keep = 7", "keep = 0"))
     check("until logout: gone at the next login", sorted(g.SpamFolderDB.records.keys()), ["kept"])
+    lua, g = fresh(WITH_TAB + " " + old.replace("keep = 7", "keep = -1"))
+    check("forever: nothing dropped for its age", sorted(g.SpamFolderDB.records.keys()), ["kept", "new", "old"])
+    check("... and status and the window say so", ("keeps them forever" in g.slash("status"), g.NS.KeptText().startswith("This list keeps lines forever;")), (True, True))
+    keep_row = [r for r in g.rows.values() if r.kind == "dropdown" and r.setting.name == "Keep hidden lines for"][0]
+    check("Forever is one of the choices, last", [(o.value, o.label) for o in keep_row.options().values()][-1], (-1, "Forever"))
 
     lua, g = fresh(WITH_TAB + " SpamFolderDB = { welcomed = true }")
     lua.execute('for i = 1, 2700 do SpamFolderDB.records["x" .. i] = { name = "N", text = "line number " .. i, hidden = 1, last = clock - 3000 + i } end')
@@ -1144,7 +1158,7 @@ def folder():
     check("never more than 2000 lines, the oldest go", (len(list(g.SpamFolderDB.records.keys())), g.SpamFolderDB.records.x700, bool(g.SpamFolderDB.records.x701)),
           (2000, None, True))
     check("the choices for how long", [(o.value, o.label) for o in g.rows[14].options().values()],
-          [(0, "Until I log out"), (1, "1 day"), (3, "3 days"), (7, "7 days"), (14, "14 days"), (30, "30 days")])
+          [(0, "Until I log out"), (1, "1 day"), (3, "3 days"), (7, "7 days"), (14, "14 days"), (30, "30 days"), (-1, "Forever")])
 
 
 def folder_rows():

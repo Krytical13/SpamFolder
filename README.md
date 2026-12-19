@@ -44,7 +44,8 @@ hidden. Click the minimap button or type `/spamfolder`.
   hide it or take it out of the folder. Right-click a line for the same in a menu.
 - In the line shown above the list, the player's name and the links work as in chat: click the name to whisper,
   right-click it for the game's menu, click an item or profession link to open it.
-- Lines are kept for 7 days by default: until logout, or 1, 3, 7, 14 or 30 days. The folder holds 2,000 lines.
+- Lines are kept for 7 days by default: until logout, 1, 3, 7, 14 or 30 days, or forever. The folder holds 2,000
+  lines (with Forever, the newest 2,000). This is separate from how long a repeat stays hidden.
 
 You can also right-click a player's name in chat and choose **Always hide** for one of their lines.
 

@@ -20,9 +20,10 @@ local MAX_LINES, MAX_KEYS, MAX_CHOSEN, MAX_RECORDS = 1024, 3000, 500, 2000
 local MAX_SEEN = MAX_KEYS * 4 -- how many shown lines are remembered at most
 local MAX_STALE = 2000 -- how many replaced lines of the Spam tab are remembered, for Chattynator
 local MAX_PHRASES, MAX_PHRASE, MIN_PHRASE = 50, 60, 2 -- the player's own phrases: how many, and how long each may be
--- How long a hidden line stays in the folder, in days.
+-- How long a hidden line stays in the folder, in days (-1: no time limit; the oldest still go past MAX_RECORDS).
 local KEEP_CHOICES = {
 	{ 0, "Until I log out" }, { 1, "1 day" }, { 3, "3 days" }, { 7, "7 days" }, { 14, "14 days" }, { 30, "30 days" },
+	{ -1, "Forever" },
 }
 local PLACES = { SAY = "Say", YELL = "Yell", EMOTE = "Emote" }
 local TAB_NAME = "Spam"
@@ -604,7 +605,9 @@ local function Changed()
 end
 
 local function KeepSeconds()
-	return math.max(0, tonumber(DB.keep) or Defaults.keep) * 86400
+	local Days = tonumber(DB.keep) or Defaults.keep
+	if Days < 0 then return math.huge end
+	return math.max(0, Days) * 86400
 end
 
 -- Drops what is older than the player wants to keep, and the oldest lines when there are too many.
@@ -875,6 +878,22 @@ local function KeepLabel()
 		if Choice[1] == Days then return Choice[2]:lower() end
 	end
 	return Days .. " days"
+end
+
+-- "for 7 days", "forever", "until you log out": how long the folder keeps a line
+local function KeepPhrase()
+	local Days = tonumber(DB.keep) or Defaults.keep
+	if Days == 0 then return "until you log out" end
+	if Days < 0 then return "forever" end
+	return "for " .. KeepLabel()
+end
+
+-- The folder window's note at its foot.  How long the folder keeps a line and how long its repeats stay hidden are
+-- two settings; both are named, so "forever" on one is not read as forever on the other.
+local function KeptText()
+	local Time = Minutes()
+	return ("This list keeps lines %s; their repeats stay hidden %s.  Lines you always hide stay until you untick them.")
+		:format(KeepPhrase(), Time == 0 and "forever" or ("for " .. InWords(Time)))
 end
 
 -- The start of a chat line as plain text, for a menu entry.
@@ -1152,7 +1171,7 @@ local function Status()
 		.. " tab, clear, minimap, block <phrase>, unblock <phrase>, phrases; or Settings > AddOns > Spam Folder."):format(
 		DB.enabled and "on" or "off", Time == 0 and "forever" or ("for " .. InWords(Time)), Hidden, Judged, Extra, Where,
 		HowMany(RecordCount),
-		(tonumber(DB.keep) or Defaults.keep) == 0 and "until you log out" or ("for " .. KeepLabel()))
+		KeepPhrase())
 end
 
 ---------------------------------------------------------------------------------------------------------------------
@@ -1215,6 +1234,7 @@ end
 
 -- What the folder window (Folder.lua) uses.
 NS.Short, NS.Lines, NS.OpenOptions, NS.KeepLabel, NS.WithIcons = Short, HowMany, OpenOptions, KeepLabel, WithIcons
+NS.KeptText = KeptText
 NS.Bare = Bare
 NS.AddPhrase, NS.RemovePhrase, NS.MAX_PHRASES, NS.MAX_PHRASE = AddPhrase, RemovePhrase, MAX_PHRASES, MAX_PHRASE
 -- The colour of a line's player as chat colours names: by the class noted when the line was hidden, else by what the
@@ -1358,8 +1378,10 @@ local function RegisterOptions()
 		end
 		S.CreateDropdown(Category, Proxy("keep", S.VarType.Number, "Keep hidden lines for"), KeepOptions,
 			"The folder lists every line that was hidden, with its player, where it was said, when, and how often.  It can"
-			.. " be searched and sorted.  Open it with a click on the minimap button or with /spamfolder.  Lines you always"
-			.. " hide are kept until you take them off.")
+			.. " be searched and sorted.  Open it with a click on the minimap button or with /spamfolder.  This is not how"
+			.. " long a repeat stays hidden (that is the setting above).  With Forever the folder keeps the newest "
+			.. ("%d,%03d"):format(MAX_RECORDS / 1000, MAX_RECORDS % 1000) .. " lines.  Lines you always hide are kept until"
+			.. " you take them off.")
 	end
 
 	Header("Lines you chose yourself")

@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.7.2
+
+- The folder can now keep lines forever: Settings > AddOns > Spam Folder > Keep hidden lines for > Forever. It then
+  keeps the newest 2,000 lines, plus every line you always hide.
+- The note at the bottom of the folder window names both times: how long the folder keeps a line, and how long its
+  repeats stay hidden. Before, it named only the first, so "repeats hidden forever" looked like it had not been saved.
+- The Always hide column explains itself when you point at its title: only you tick it, and a ticked line is hidden
+  every time, even the first. Repeats are hidden without it.
+
 ## 1.7.1
 
 - Your own phrases are now edited in the folder window instead of on a page of the options: the new Phrases button at
