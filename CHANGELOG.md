@@ -2,8 +2,6 @@
 
 ## 1.7.1
 
-Not released yet.
-
 - Your own phrases are now edited in the folder window instead of on a page of the options: the new Phrases button at
   the bottom of the folder shows a box with an Add button and your phrases below it, each with a Remove button. The
   same button goes back to the hidden lines.
