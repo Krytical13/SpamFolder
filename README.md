@@ -13,11 +13,11 @@ On CurseForge: https://www.curseforge.com/wow/addons/spam-folder
 - When the same player sends exactly the same text again within 30 minutes, the repeat is hidden. The same line posted
   to several channels at once counts as a repeat. The time can be set from 5 minutes to 30 days, or to Forever, and
   counts from the last time the line was shown. Spam Folder remembers up to 12,000 different lines for this, also
-  through a logout; when there are more, the oldest are shown once more.
+  through a logout; when there are more, the oldest tenth is forgotten and shown once more.
 - Nothing is judged by its wording unless you ask for it. Spam Folder brings no word lists and no scores, so a line is
   never hidden the first time, unless you chose that line yourself or wrote a phrase of your own (below).
-- Never hidden: lines shorter than 12 characters ("ty", "lol"), your own lines, lines from your party or raid, and
-  lines from game masters.
+- Never hidden: lines shorter than 12 letters ("ty", "lol"; in any alphabet, links counted by their names), your own
+  lines, lines from your party or raid, and lines from game masters.
 - Channels, /say, /yell and custom emotes each have their own switch.
 
 ## Where the hidden lines go

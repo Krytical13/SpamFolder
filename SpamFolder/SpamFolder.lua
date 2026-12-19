@@ -35,6 +35,7 @@ local BUTTON_ANGLE = 205 -- degrees around the minimap, counted from its right s
 local DB, CharDB
 local ShownAt, Sent, Keys = {}, {}, 0 -- player and text -> when that line was last shown, and how often it was sent
 local SweepAt = MAX_KEYS -- how many lines are remembered before the old ones are looked through
+local Unshown = 0 -- lines counted in Sent that were never shown, since Sent was last looked through
 local Lines, Ring, RingAt = {}, {}, 0 -- chat line id -> what was decided, because one line reaches every chat window
 local Hidden, Judged = 0, 0
 local Feed, UpdateFeed -- what an info bar shows of this addon, where there is such a bar (made further down)
@@ -52,9 +53,25 @@ local function Readable(...)
 	return true
 end
 
+-- Capitals as small letters: A to Z, and those of other alphabets (the accented Latin ones, Greek, Cyrillic), which
+-- lower() leaves as they are.  (Not lower() at all: what it does with those depends on the computer's language.)
+local SMALL = {}
+do
+	local function Two(Code) return string.char(0xC0 + math.floor(Code / 64), 0x80 + Code % 64) end
+	for Code = 65, 90 do SMALL[string.char(Code)] = string.char(Code + 32) end
+	for _, Range in ipairs({ { 0xC0, 0xDE, 0x20 }, { 0x391, 0x3A9, 0x20 }, { 0x400, 0x40F, 0x50 }, { 0x410, 0x42F, 0x20 } }) do
+		for Code = Range[1], Range[2] do SMALL[Two(Code)] = Two(Code + Range[3]) end
+	end
+	SMALL[Two(0xD7)], SMALL[Two(0x3A2)] = nil, nil -- (the sign for times; no Greek capital there)
+end
+local function Lower(Text)
+	return (Text:gsub("[A-Z\195\206\208][\128-\191]?", SMALL))
+end
+NS.Lower = Lower
+
 -- Two lines are the same line when this gives the same text: case and the amount of white space do not count.
 local function Normal(Message)
-	return (strtrim(Message):lower():gsub("%s+", " "))
+	return (Lower(strtrim(Message)):gsub("%s+", " "))
 end
 
 -- {star}, {rt1} and the like as chat shows them.
@@ -96,6 +113,12 @@ local function Bare(Text)
 	return (Text:gsub("|T.-|t", ""):gsub("|A.-|a", ""):gsub("|n", " "))
 end
 
+-- How many letters a text has (a letter of another alphabet takes two to four bytes).
+local function Letters(Text)
+	local _, Count = Text:gsub("[^\128-\191]", "")
+	return Count
+end
+
 ---------------------------------------------------------------------------------------------------------------------
 -- The player's own phrases.  A line that has one of them is hidden the first time it is said.  The list is empty until
 -- the player writes one: Spam Folder brings no phrases of its own and never adds any.
@@ -108,10 +131,11 @@ local LETTER = "[%w\128-\255]"
 
 -- What the player typed as the phrase it is kept as, and its parts; nil when too little is left of it.
 local function Phrase(Typed)
-	local Shown = strtrim((tostring(Typed or ""):lower():gsub("%s+", " ")))
+	local Shown = strtrim((Lower(tostring(Typed or "")):gsub("%s+", " ")))
 	local Open, Close = Shown:sub(1, 1) == "*", #Shown > 1 and Shown:sub(-1) == "*"
 	local Text = strtrim((Shown:gsub("^%*+", ""):gsub("%*+$", "")))
-	if #Text < MIN_PHRASE or #Text > MAX_PHRASE then return nil end
+	local Length = Letters(Text)
+	if Length < MIN_PHRASE or Length > MAX_PHRASE then return nil end
 	return { shown = (Open and "*" or "") .. Text .. (Close and "*" or ""), text = Text, open = Open, close = Close }
 end
 
@@ -132,7 +156,7 @@ end
 -- The phrase of the player's that a line has, as the player wrote it; nil when it has none.
 local function Blocked(Message)
 	if not Phrases[1] then return nil end
-	local Text = (Bare(Message):lower():gsub("%s+", " "))
+	local Text = (Lower(Bare(Message)):gsub("%s+", " "))
 	for _, Made in ipairs(Phrases) do
 		local From = 1
 		while true do
@@ -495,7 +519,8 @@ end
 
 -- The tab has one line per player and text.  When that line is hidden again, the line the tab already has about it
 -- is taken out, and the new one, which says how often the line has been sent by now, is added at the bottom.
-local TabLine = {} -- player and text -> its line in the tab
+local TabLine = {} -- player and text -> its line in the tab (the newest MAX_STALE of them)
+local TabKeys, TabKeysAt = {}, 0
 local InTab = {} -- Chattynator: a line in the tab -> true, or what Chattynator calls it once it has drawn it
 local Replaced, Ring2, Ring2At = {}, {}, 0 -- Chattynator: the lines a newer one replaced
 local Watched, Redraw = {}, false -- Chattynator: the tabs it asks us about, and whether a redraw is on its way
@@ -534,7 +559,19 @@ end
 local function ToSpamTab(Line, R, G, B, Key)
 	if not DB or not DB.list then return end
 	local Old = Key and TabLine[Key]
-	if Key then TabLine[Key] = Line end
+	if Key then
+		if not Old then
+			-- a line this old has long left the chat window's history: forgotten
+			TabKeysAt = TabKeysAt % MAX_STALE + 1
+			local Gone = TabKeys[TabKeysAt]
+			if Gone and TabLine[Gone] then
+				InTab[TabLine[Gone]] = nil
+				TabLine[Gone] = nil
+			end
+			TabKeys[TabKeysAt] = Key
+		end
+		TabLine[Key] = Line
+	end
 	local API, WindowIndex, TabIndex = ChattyTab()
 	if API then
 		if Old then ChattyReplace(API, WindowIndex, TabIndex, Old) end
@@ -573,7 +610,17 @@ end
 -- Drops what is older than the player wants to keep, and the oldest lines when there are too many.
 local function Prune(AtLogin)
 	local Now, Keep = time(), KeepSeconds()
-	local Count, Loose = 0, {}
+	local Count, Loose, Moved = 0, {}, {}
+	for Key in pairs(DB.records) do
+		-- (kept before 1.7.1, when capitals of other alphabets still counted: under the key a line now has)
+		local Who, Text
+		if type(Key) == "string" then Who, Text = Key:match("^(.-)\n(.*)$") end
+		if Text and Lower(Text) ~= Text then Moved[Key] = Who .. "\n" .. Lower(Text) end
+	end
+	for Old, New in pairs(Moved) do
+		DB.records[New] = DB.records[New] or DB.records[Old]
+		DB.records[Old] = nil
+	end
 	for Key, Record in pairs(DB.records) do
 		local Stale = type(Key) ~= "string" or type(Record) ~= "table" or type(Record.text) ~= "string"
 			or type(Record.name) ~= "string"
@@ -631,10 +678,22 @@ local function Filter(_, Event, Message, Sender, _, ChannelName, _, Flag, _, Cha
 	local Record = DB.records[Key]
 	local Chosen = Record and Record.always and true or false
 	local Found = not Chosen and Blocked(Message) or nil
-	if not Chosen and not Found and #Text < MIN_LENGTH then return Remember(LineID, false, Key, Sender, Message) end
+	if not Chosen and not Found and (#Text < MIN_LENGTH or Letters(strtrim(Bare(Message))) < MIN_LENGTH) then
+		return Remember(LineID, false, Key, Sender, Message)
+	end
 	local Now, Span = GetTime(), Window()
 	local Last = ShownAt[Key]
 	local Count = (Sent[Key] or 0) + 1
+	if Count == 1 and not Last then
+		Unshown = Unshown + 1
+		if Unshown > MAX_KEYS then
+			-- counts of lines that were only ever hidden (by a phrase, or chosen): kept while the folder lists them
+			for Old in pairs(Sent) do
+				if not ShownAt[Old] and not DB.records[Old] and Old ~= Key then Sent[Old] = nil end
+			end
+			Unshown = 0
+		end
+	end
 	Sent[Key] = Count
 	if Chosen or Found or (Last and Now - Last < Span) then
 		Hidden = Hidden + 1
@@ -655,21 +714,25 @@ local function Filter(_, Event, Message, Sender, _, ChannelName, _, Flag, _, Cha
 	if not Last then
 		Keys = Keys + 1
 		if Keys > SweepAt then
-			-- Forget the lines whose time is over.  When far too many are left, also those shown longest ago.
-			local Limit = Span
-			repeat
-				local Oldest = 0
-				for Old, When in pairs(ShownAt) do
-					local Age = Now - When
-					if Age >= Limit then
-						ShownAt[Old], Sent[Old] = nil, nil
-						Keys = Keys - 1
-					elseif Age > Oldest then
-						Oldest = Age
-					end
+			-- Forget the lines whose time is over.  When too many are left, those shown longest ago, down to nine tenths
+			-- of the most that is kept (not half of them at once).
+			local Left = {}
+			for Old, When in pairs(ShownAt) do
+				if Now - When >= Span then
+					ShownAt[Old], Sent[Old] = nil, nil
+					Keys = Keys - 1
+				else
+					Left[#Left + 1] = Old
 				end
-				Limit = math.min(Limit, Oldest) / 2 -- (next, when too many are left: the older half of the time they span)
-			until Keys <= MAX_SEEN or Limit < 60
+			end
+			if Keys > MAX_SEEN then
+				table.sort(Left, function(A, B) return ShownAt[A] < ShownAt[B] end)
+				for Index = 1, Keys - math.floor(MAX_SEEN * 0.9) do
+					local Old = Left[Index]
+					ShownAt[Old], Sent[Old] = nil, nil
+					Keys = Keys - 1
+				end
+			end
 			SweepAt = math.max(MAX_KEYS, Keys + MAX_KEYS / 4)
 		end
 	end
@@ -677,9 +740,15 @@ local function Filter(_, Event, Message, Sender, _, ChannelName, _, Flag, _, Cha
 	return Remember(LineID, false, Key, Sender, Message)
 end
 
+-- How many lines are remembered: shown, counted, in the tab (for the tests).
+function NS.Remembered()
+	local function Size(Table) local Count = 0 for _ in pairs(Table) do Count = Count + 1 end return Count end
+	return Size(ShownAt), Size(Sent), Size(TabLine), Size(InTab)
+end
+
 -- Forgets which lines were shown, so every line is shown once more.
 local function Forget()
-	ShownAt, Sent, Keys, SweepAt = {}, {}, 0, MAX_KEYS
+	ShownAt, Sent, Keys, SweepAt, Unshown = {}, {}, 0, MAX_KEYS, 0
 end
 
 -- What was shown is kept through a reload or a relog, so a repeat stays hidden for its full time.  Kept by the clock,
@@ -721,6 +790,8 @@ local function RestoreSeen()
 			Keys = Keys + 1
 		end
 	end
+	-- (the first new line after a logout with a full memory must not set off a sweep)
+	SweepAt = math.max(MAX_KEYS, Keys + MAX_KEYS / 4)
 end
 
 ---------------------------------------------------------------------------------------------------------------------
@@ -820,7 +891,7 @@ local function Preview(Text)
 end
 
 -- A chat line the addon no longer remembers, such as one from before a reload, asked back from the game.
-local RECALLED = { CHANNEL = "channels", SAY = "say", YELL = "yell" }
+local RECALLED = { CHANNEL = "channels", SAY = "say", YELL = "yell", EMOTE = "emote" }
 local function Recall(LineID, ChatType)
 	local Info = C_ChatInfo
 	if not LineID or not Readable(ChatType) or type(ChatType) ~= "string" or not DB[RECALLED[ChatType] or ""] then return end
@@ -1299,13 +1370,21 @@ local function RegisterOptions()
 
 	Header("Phrases of your own")
 	ButtonRow("Lines with these words are hidden", "Open the list", function()
-			-- the list is in the folder window, which would open behind this one
-			local Panel = _G.SettingsPanel
-			if Panel and Panel.IsShown and Panel:IsShown() and _G.HideUIPanel
-				and not (_G.InCombatLockdown and _G.InCombatLockdown()) then
-				pcall(_G.HideUIPanel, Panel)
+			-- The list is in the folder window, which would open behind this one.  The options are closed only when
+			-- nothing in them waits to be applied (closing them throws such changes away); otherwise the folder
+			-- opens above them.
+			local Panel, Above = _G.SettingsPanel, false
+			if Panel and Panel.IsShown and Panel:IsShown() then
+				local Ok, Waiting = pcall(function()
+					return Panel.HasUnappliedSettings and Panel:HasUnappliedSettings()
+				end)
+				if Ok and not Waiting and _G.HideUIPanel and not (_G.InCombatLockdown and _G.InCombatLockdown()) then
+					pcall(_G.HideUIPanel, Panel)
+				else
+					Above = true
+				end
 			end
-			if NS.ShowPhrases then NS.ShowPhrases() end
+			if NS.ShowPhrases then NS.ShowPhrases(Above) end
 		end,
 		"Off until you add a phrase: Spam Folder brings none of its own.  A line that has one of your phrases is hidden"
 		.. " the first time it is said, and listed in the " .. TAB_NAME .. " tab and the folder like a repeat, so you can"

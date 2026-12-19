@@ -99,6 +99,7 @@ local function widget(kind, name, parent)
   function f:CreateFontString() return widget("FontString") end
   function f:SetDesaturated(on) self.grey = on end
   function f:HookScript(what, fn) self.scripts[what] = fn end
+  function f:SetFrameStrata(strata) self.strata = strata end
   function f:SetShown(shown) self.shown = shown and true or false end
   function f:SetText(text) self.text = text end
   function f:GetText() return self.text end
@@ -1600,6 +1601,81 @@ def minimap_and_options():
     g.SpamFolder_AddonCompartmentClick("SpamFolder", "RightButton")
 
 
+def review_171():
+    """Found by the review before 1.7.1."""
+    def remembered(g):
+        return tuple(g.NS.Remembered()) if g.NS.Remembered else (-1, -1, -1, -1)
+    # the options window: settings changed and not yet applied are kept
+    lua, g = fresh(WITH_TAB + ' SpamFolderDB = { welcomed = true }')
+    g.SettingsPanel.shown = True
+    lua.execute("SettingsPanel.HasUnappliedSettings = function() return true end")
+    g.rows[18].click()
+    frame = g.SpamFolderFrame
+    check("changes waiting in the options: they stay open, the folder opens above them",
+          (g.rows[18].text, g.SettingsPanel.shown, frame.shown, frame.strata), ("Open the list", True, True, "DIALOG"))
+    frame.Hide(frame)
+    if frame.scripts.OnHide:
+        frame.scripts.OnHide(frame)
+    check("and back to its own level once closed", frame.strata, "MEDIUM")
+    lua.execute("SettingsPanel.HasUnappliedSettings = function() return false end")
+    g.rows[18].click()
+    check("nothing waiting: the options close", (g.SettingsPanel.shown, frame.shown, frame.strata), (False, True, "MEDIUM"))
+
+    # more lines than are remembered: only the oldest tenth goes, not half
+    lua, g = fresh(WITH_TAB)
+    g.slash("forever")
+    lua.execute('for i = 1, 13000 do now = 1000 + i chat("CHANNEL", "LFM some dungeon run number " .. i .. " need all roles", "L" .. i, 1000 + i) end')
+    kept = remembered(g)[0]
+    check("13,000 lines: about the newest 11,000 are remembered",
+          (10800 <= kept <= 12000,
+           g.chat("CHANNEL", "LFM some dungeon run number 2000 need all roles", "L2000", 20000),
+           g.chat("CHANNEL", "LFM some dungeon run number 1000 need all roles", "L1000", 20001)), (True, True, False))
+
+    # back from a logout with a full memory: the next new line does not throw half of it away
+    lua, g = fresh(WITH_TAB + ' SpamFolderDB = { welcomed = true, minutes = 0, seen = {} }'
+                   ' for i = 1, 12000 do SpamFolderDB.seen["Player-1-R" .. i .. "\\nwts some restored thing number " .. i .. " whisper me"]'
+                   ' = 1000000 - 100000 + i end')
+    g.chat("CHANNEL", "WTS a brand new thing, whisper me now", "New", 1)
+    check("12,000 lines back from a logout, then a new one: all still remembered",
+          (g.chat("CHANNEL", "WTS some restored thing number 1 whisper me", "R1", 2), remembered(g)[0]), (True, 12001))
+
+    # lines a phrase hides before they are ever shown: their counts and tab lines do not pile up all session
+    lua, g = fresh(WITH_TAB + ' SpamFolderDB = { welcomed = true, phrases = { "boost*" } }')
+    lua.execute('for i = 1, 7000 do chat("CHANNEL", "boosting run number " .. i .. " cheap and fast", "B" .. i, i) end')
+    shown, sent, tab, intab = remembered(g)
+    check("7,000 lines hidden by a phrase: what is kept about them stays bounded",
+          (shown, sent <= 2600 + 3000, tab <= 2000, intab <= 2000), (0, True, True, True))
+    check("and a repeat of a recent one still says how often it was sent",
+          g.chat("CHANNEL", "boosting run number 7000 cheap and fast", "B7000", 7001), True)
+
+    # other alphabets: letters are counted, not bytes, and capitals count as small letters
+    lua, g = fresh(WITH_TAB + ' SpamFolderDB = { welcomed = true, phrases = { "спам" } }')
+    g.chat("CHANNEL", "спасибо!", "Ru", 1)
+    check("eight Cyrillic letters are a short line: never hidden", g.chat("CHANNEL", "спасибо!", "Ru", 2), False)
+    egg = "|cffffffff|Hitem:2589::::::::33:9:::::::::|h[Egg]|h|r"
+    g.chat("CHANNEL", egg, "Cook", 3)
+    check("a link alone counts by its name: short", g.chat("CHANNEL", egg, "Cook", 4), False)
+    check("a phrase in small letters finds it in capitals", g.chat("CHANNEL", "КУПИ СПАМ ДЕШЕВО У МЕНЯ", "Ru", 5), True)
+    g.chat("CHANNEL", "ÜBER ALLES schöne grüße an alle", "De", 6)
+    check("the same line with other capitals is a repeat", g.chat("CHANNEL", "über alles schöne grüße an alle", "De", 7), True)
+    if g.NS.Lower:
+        check("Greek too", g.NS.Lower("ΚΑΛΗΜΕΡΑ Σας"), "καλημερα σας")
+        check("and the sign for times stays", g.NS.Lower("2×3 Ä"), "2×3 ä")
+    else:
+        failures.append("no NS.Lower")
+
+    # a line chosen before 1.7.1, kept with its capitals: still hidden
+    lua, g = fresh(WITH_TAB + ' SpamFolderDB = { welcomed = true, records = { ["Player-1-Ru\\nкупи ЗОЛОТО дешево сейчас"] ='
+                   ' { always = true, name = "Ru", text = "купи ЗОЛОТО дешево сейчас", where = "", last = 0 } } }')
+    check("a line chosen before 1.7.1 is still hidden", g.chat("CHANNEL", "купи ЗОЛОТО дешево сейчас", "Ru", 1), True)
+    check("kept under its new key", [str(k) for k in g.SpamFolderDB.records.keys()], ["Player-1-Ru\nкупи золото дешево сейчас"])
+
+    # custom emotes from before a reload can be chosen too
+    lua, g = fresh(WITH_TAB)
+    lua.execute('said[500] = { text = "WTS a thing from before the reload, whisper me", guid = "Player-1-Old", name = "Old" }')
+    check("a custom emote from before a reload can be chosen", len(g.menu("Old", "500", "EMOTE")), 3)
+
+
 with_spam_tab()
 without_spam_tab()
 game_chat()
@@ -1618,6 +1694,7 @@ folder_clicks()
 other_addons()
 introduction()
 minimap_and_options()
+review_171()
 if failures:
     print("\n".join(failures))
     sys.exit(f"{len(failures)} failed")

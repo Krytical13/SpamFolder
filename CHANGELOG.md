@@ -9,6 +9,16 @@ Not released yet.
   same button goes back to the hidden lines.
 - The button on the options page now opens the folder on that list. The Phrases page under Settings > AddOns > Spam
   Folder is gone.
+- That button no longer throws away options you changed and had not applied yet: the options then stay open and the
+  folder opens on top of them.
+- When more than 12,000 different lines are remembered, only the oldest tenth is forgotten, not about half of them.
+  After a logout with a full memory, the first new line no longer set this off.
+- Other alphabets: a short line is counted in letters, not bytes, so "спасибо!" is a short line and never hidden.
+  Links count by their names. Capitals of accented Latin, Greek and Cyrillic letters count as small letters, for
+  repeats, phrases and the folder's search.
+- Always hide also works on a custom emote from before a reload.
+- Long sessions: what is kept about lines a phrase hid before they were ever shown, and about the Spam tab's lines,
+  no longer grows all session.
 
 ## 1.7.0
 

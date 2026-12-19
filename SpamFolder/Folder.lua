@@ -58,7 +58,7 @@ local Read = setmetatable({}, { __mode = "k" })
 local function Plain(Record)
 	local Entry = Read[Record]
 	if not Entry or Entry.of ~= Record.text then
-		Entry = { of = Record.text, text = (NS.Bare(Record.text):lower():gsub("%s+", " ")) }
+		Entry = { of = Record.text, text = (NS.Lower(NS.Bare(Record.text)):gsub("%s+", " ")) }
 		Read[Record] = Entry
 	end
 	return Entry.text
@@ -86,14 +86,14 @@ end
 -- The words typed in the search box are looked for in the line as it reads, the player's name and the place.
 local function Matches(Record, Query)
 	return Plain(Record):find(Query, 1, true) ~= nil
-		or Record.name:lower():find(Query, 1, true) ~= nil
-		or tostring(Record.where or ""):lower():find(Query, 1, true) ~= nil
+		or NS.Lower(Record.name):find(Query, 1, true) ~= nil
+		or NS.Lower(tostring(Record.where or "")):find(Query, 1, true) ~= nil
 end
 
 local function Refresh()
 	Pending = nil
 	if not Frame or not Frame:IsShown() or OnPhrases then return end
-	local Query = strtrim(Search:GetText() or ""):lower():gsub("%s+", " ")
+	local Query = NS.Lower(strtrim(Search:GetText() or "")):gsub("%s+", " ")
 	local Chosen = Only:GetChecked() and true or false
 	local Rows, Total = {}, 0
 	for Key, Record in pairs(NS.Saved().records) do
@@ -544,6 +544,7 @@ local function Build()
 		Frame:SetPoint("CENTER")
 	end
 	Frame:SetToplevel(true)
+	Frame:HookScript("OnHide", function(Self) Self:SetFrameStrata("MEDIUM") end) -- (above the options only while they are open)
 	Frame:EnableMouse(true)
 	Frame:SetMovable(true)
 	Frame:SetClampedToScreen(true)
@@ -759,9 +760,11 @@ function NS.ToggleFolder()
 end
 
 -- Opens the folder on the player's phrases.
-function NS.ShowPhrases()
+-- Above: over the game's options window, which stays open.
+function NS.ShowPhrases(Above)
 	if not NS.Saved() then return end
 	if not Frame then Build() end
+	Frame:SetFrameStrata(Above and "DIALOG" or "MEDIUM")
 	Frame:Show()
 	ShowView(true)
 end
