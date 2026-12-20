@@ -1126,6 +1126,13 @@ def folder():
     g.run()
     click("SpamFolderFrameEmpty")
     check("an empty folder asks nothing", (names(), len(g.popups) - count), ([], 1))
+    redrawn = []
+    real = g.NS.RecordsChanged
+    g.NS.RecordsChanged = lambda *args: (redrawn.append(1), real(*args))[1]
+    g.slash("60")
+    check("a new hide time redraws the open window (its note names it)", (bool(redrawn), "for 1 hour" in g.NS.KeptText()), (True, True))
+    g.NS.RecordsChanged = real
+    g.slash("30")
     click("SpamFolderFrameOptions")
     check("the Options button", (g.SpamFolderFrame.shown, g.opened), (False, 77))
     g.slash("")

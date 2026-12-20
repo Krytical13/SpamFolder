@@ -1130,6 +1130,7 @@ OnChange.keep = function()
 	Prune()
 	Changed()
 end
+OnChange.minutes = Changed -- (the folder window's note names the time)
 OnChange.list = function(Value)
 	if Value then EnsureTab(true) end
 end
